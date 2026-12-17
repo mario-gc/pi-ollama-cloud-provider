@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - 
 
 ### Fixed
-- 
+- DeepSeek V4 name-inference output cap lowered from 1,048,576 to 65,536.
+  This prevents a 400 error from Ollama Cloud when a DeepSeek V4 model is
+  missing from the models.dev cache.
 
 ## [0.5.0] - 2026-08-09
 

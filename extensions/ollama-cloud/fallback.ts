@@ -166,7 +166,7 @@ async function refreshModelsDevCache(): Promise<void> {
 // --- Name-based inference (last resort) ---
 
 const NAME_RULES: Array<{ pattern: string; contextWindow: number; maxTokens: number; reasoning: boolean }> = [
-  { pattern: "deepseek-v4", contextWindow: 1_048_576, maxTokens: 1_048_576, reasoning: true },
+  { pattern: "deepseek-v4", contextWindow: 1_048_576, maxTokens: 65_536, reasoning: true },
   { pattern: "deepseek", contextWindow: 262_144, maxTokens: 65_536, reasoning: true },
   { pattern: "kimi-k3", contextWindow: 1_048_576, maxTokens: 131_072, reasoning: true },
   { pattern: "kimi", contextWindow: 262_144, maxTokens: 262_144, reasoning: true },

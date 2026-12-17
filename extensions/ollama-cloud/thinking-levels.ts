@@ -1,7 +1,9 @@
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import type { ReasoningOption } from "./fallback.ts";
 
-export type ThinkingLevelMap = NonNullable<ProviderModelConfig["thinkingLevelMap"]>;
+export type ThinkingLevelMap = NonNullable<
+  Extract<ProviderModelConfig, { type?: "chat" }>["thinkingLevelMap"]
+>;
 
 /**
  * DEFAULT map for models not in models.dev or with no reasoning_options.
