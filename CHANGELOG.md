@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- 
+
+### Changed
+- 
+
+### Fixed
+- 
+
+## [0.6.0] - 2026-12-17
+
+### Added
 - Missing model IDs now trigger a background models.dev refresh,
   throttled to once per 24 hours and deduplicated with in-flight
   refreshes.
