@@ -15,6 +15,11 @@ export const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 
 export type ModelSource = "ollama" | "modelsdev" | "inference";
 
+export interface OllamaShowThinking {
+  values: Array<boolean | string>;
+  default: boolean | string;
+}
+
 export interface OllamaShowResponse {
   details: {
     family: string;
@@ -22,6 +27,7 @@ export interface OllamaShowResponse {
   };
   model_info: Record<string, unknown>;
   capabilities: string[];
+  thinking?: OllamaShowThinking;
 }
 
 export interface CacheEntry {

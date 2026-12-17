@@ -18,9 +18,9 @@ Ollama Cloud provider extension for [pi](https://github.com/earendil-works/pi) c
 - **Source tracking** — cache records where each model's metadata came from
 - **Zero-cost tracking** — Ollama Cloud uses flat subscription pricing
 - **OpenAI-compatible** endpoint via `openai-completions` API
-- **Max thinking support** — models that support `max` reasoning effort show
-  it in pi's thinking level selector, with per-model level detection from
-  models.dev
+- **Per-model thinking levels** — thinking levels detected from `/api/show`
+  `thinking` metadata, with models.dev `reasoning_options` fallback; `max`
+  and `xhigh` appear when the model supports them
 
 ## Installation
 
@@ -109,8 +109,14 @@ On first startup (or when cache expires):
 1. **Fetch model IDs** — `GET https://ollama.com/v1/models` returns all available model IDs
 2. **Fetch per-model details** — `POST https://ollama.com/api/show` for each model (parallel, 10s timeout each)
 3. **Extract metadata** — context length from `model_info.*.context_length`, capabilities from `capabilities` array
-4. **Fetch models.dev** — `reasoning_options` fetched for every model to determine supported thinking levels (cached for 7 days, stale-while-revalidate). Cached model IDs missing from models.dev trigger one non-blocking background refresh when the cache is at least 24 hours old.
-5. **Build thinking level map** — per-model `thinkingLevelMap` built from models.dev `reasoning_options`; models without metadata default to `off`, `high`, `max`
+4. **Fetch models.dev** — cached for 7 days with stale-while-revalidate and used
+   for fallback metadata (`reasoning_options` and `limit.output` / `maxTokens`,
+   since `/api/show` has no output-token limit field). Cached model IDs missing
+   from models.dev trigger one non-blocking background refresh when the cache
+   is at least 24 hours old.
+5. **Build thinking level map** — per-model `thinkingLevelMap` built from
+   `/api/show` `thinking` when present, else models.dev `reasoning_options`,
+   else the default `off`, `high`, `max`
 6. **Register provider** — all models registered with pi under the `ollama-cloud` provider, including per-model `thinkingLevelMap`
 7. **Write cache** — results cached to `~/.pi/agent/cache/ollama-cloud/models.json`
 
@@ -118,7 +124,7 @@ On first startup (or when cache expires):
 
 If `/api/show` fails for a model (network issue, rate limit, new model not yet indexed), metadata is resolved through:
 
-1. **https://models.dev/api.json** — fetches the `ollama-cloud` section (cached separately for 7 days, stale-while-revalidate). Always fetched at startup for `reasoning_options` thinking-level metadata.
+1. **https://models.dev/api.json** — fetches the `ollama-cloud` section (cached separately for 7 days, stale-while-revalidate). Always fetched at startup as fallback for `reasoning_options` thinking-level metadata and `maxTokens` (`limit.output`).
 2. **Name-based inference** — pattern matching on model ID (e.g., `kimi-*` → 262K context, reasoning enabled)
 3. **Safe defaults** — 128K context, 32K max output, text-only, no reasoning
 
@@ -127,22 +133,40 @@ All fallback metadata uses zero cost since Ollama Cloud uses flat subscription p
 ### Thinking Levels
 
 Models that support thinking expose their available levels in pi's thinking
-selector (`Ctrl+K` or `/think`). Each model shows only the levels it supports:
+selector (`Ctrl+K` or `/think`). Each model shows only the levels it supports.
+The thinking level map is built from `/api/show` `thinking` metadata when
+present, falling back to models.dev `reasoning_options` when `/api/show`
+omits it, and finally to the default `off`, `high`, `max` map when neither
+source has metadata.
 
-| Model family | Levels shown |
+Mapping rules:
+
+- Exact lowercase supported names (`minimal`, `low`, `medium`, `high`,
+  `xhigh`, `max`) map to the identical pi level.
+- `off` is shown as `none` when `/api/show` lists `false` or `"none"` (or
+  models.dev includes the effort value `"none"`); otherwise `off` is hidden.
+- Boolean-only models show `off` + `high` when both are supported, or just
+  `high` when `false` is absent.
+- `xhigh` appears when `/api/show` (or models.dev effort values) lists it.
+- Pi's `max` maps only to Ollama's `max` when listed, never to `xhigh`.
+- Values such as `/api/show` `thinking.values: [false]` mean thinking is not
+  supported.
+
+| Model | Levels shown |
 |---|---|
-| deepseek-v4, minimax-m3 | off, high, max |
-| gpt-oss | low, medium, high (can't disable) |
-| glm-5.2 | high, max (can't disable) |
-| kimi-k3 | off, low, high, max |
-| qwen3.5, kimi-k2.6, nemotron-3 | off, high (toggle only) |
+| `deepseek-v4.1-flash:1214` | off, low, high, max |
+| `muse-spark-open` | off, low, medium, high, xhigh |
+| `minimax-m3` | off, high |
+| `beam` | low, medium, high, xhigh, max |
+| `gpt-oss:120b` | low, medium, high |
+| `mistral-large-4` | off, high |
 
-Thinking levels are detected from models.dev's `reasoning_options` metadata.
-Models not yet listed in models.dev default to `off`, `high`, and `max`.
+models.dev is still used for `maxTokens` (`limit.output`) because `/api/show`
+has no output-token limit field.
 
 Ollama Cloud's OpenAI-compatible endpoint accepts `reasoning_effort` with
-values `none`, `low`, `medium`, `high`, and `max`. Pi's `max` level maps to
-Ollama's `max` reasoning effort.
+model-defined names and compatibility aliases. Pi sends the mapped provider
+value for each selected level, including `"none"` for off.
 
 ### Cache
 
