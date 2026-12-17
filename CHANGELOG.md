@@ -7,13 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-- 
+- Missing model IDs now trigger a background models.dev refresh,
+  throttled to once per 24 hours and deduplicated with in-flight
+  refreshes.
 
 ### Changed
-- 
+- Menu "From models.dev" now forces a live models.dev fetch and keeps
+  existing cache and registration unchanged on failure.
+- Thinking levels now prefer `/api/show` `thinking` metadata, with
+  models.dev `reasoning_options` fallback; exact supported names map to the
+  same level, boolean-only models expose `off`/`high`, and models.dev effort
+  `"none"` maps to `off`.
+- Offline mode now resolves cached models.dev metadata for show-null
+  entries.
 
 ### Fixed
-- 
+- `xhigh` is now exposed when a model supports it, and Pi's `max` level
+  maps only to Ollama `max` (never to `xhigh`).
+- DeepSeek V4 name-inference output cap lowered from 1,048,576 to 65,536.
+  This prevents a 400 error from Ollama Cloud when a DeepSeek V4 model is
+  missing from the models.dev cache.
 
 ## [0.5.0] - 2026-08-09
 

@@ -2,7 +2,9 @@
  * Tests for fallback.ts — inferFromName + resolveFromModelsDev.
  *
  * Rule values verified against the live catalog on 2026-08-08
- * (models.dev/api.json ollama-cloud section + ollama.com/v1/models).
+ * (models.dev/api.json ollama-cloud section + ollama.com/v1/models),
+ * except the deepseek-v4 maxTokens value, which was updated on 2026-12-17
+ * against live models.dev data.
  *
  * Run with: npm test (bare `node --test`)
  */
@@ -23,7 +25,7 @@ const RULE_CASES: Array<{
   maxTokens: number;
   reasoning: boolean;
 }> = [
-  { rule: "deepseek-v4", modelId: "deepseek-v4-pro", contextWindow: 1_048_576, maxTokens: 1_048_576, reasoning: true },
+  { rule: "deepseek-v4", modelId: "deepseek-v4-pro", contextWindow: 1_048_576, maxTokens: 65_536, reasoning: true },
   { rule: "deepseek", modelId: "deepseek-r1", contextWindow: 262_144, maxTokens: 65_536, reasoning: true },
   { rule: "kimi-k3", modelId: "kimi-k3", contextWindow: 1_048_576, maxTokens: 131_072, reasoning: true },
   { rule: "kimi", modelId: "kimi-k2", contextWindow: 262_144, maxTokens: 262_144, reasoning: true },
@@ -81,6 +83,13 @@ describe("inferFromName — ordering regressions", () => {
 
   it("deepseek-v4-pro → 1_048_576 ctx (NOT deepseek's 262K)", () => {
     assert.strictEqual(inferFromName("deepseek-v4-pro").contextWindow, 1_048_576);
+  });
+
+  it("deepseek-v4.1-flash:1214 uses the 65,536 output cap", () => {
+    const r = inferFromName("deepseek-v4.1-flash:1214");
+    assert.strictEqual(r.contextWindow, 1_048_576);
+    assert.strictEqual(r.maxTokens, 65_536);
+    assert.strictEqual(r.reasoning, true);
   });
 
   it("glm-5.2 → 976K (NOT glm-5/glm)", () => {

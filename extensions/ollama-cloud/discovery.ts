@@ -17,12 +17,14 @@ import type { OllamaShowResponse, CacheEntry, CacheData, ModelSource } from "./c
 import { readCache, writeCache } from "./cache.ts";
 import {
   getModelsDevData,
+  forceRefreshModelsDevData,
+  maybeRefreshModelsDevForMissingModels,
   resolveFromModelsDev,
   inferFromName,
   type ModelsDevModelData,
   type ResolvedModelData,
 } from "./fallback.ts";
-import { buildThinkingLevelMap } from "./thinking-levels.ts";
+import { buildThinkingLevelMap, buildThinkingLevelMapFromShow } from "./thinking-levels.ts";
 
 // --- Offline check ---
 
@@ -94,17 +96,6 @@ function resolveFallback(
   return { data: inferFromName(id), source: "inference" };
 }
 
-/**
- * Offline fallback resolution — uses only name-based inference (no network).
- * Uses the cached source if the entry already has one, but still resolves
- * the actual model config data via inferFromName for entries with show:null.
- */
-function resolveFallbackOffline(
-  entry: CacheEntry,
-): { data: ResolvedModelData; source: Exclude<ModelSource, "ollama"> } {
-  return { data: inferFromName(entry.id), source: entry.source === "ollama" ? "inference" : entry.source };
-}
-
 // --- Model assembly ---
 
 function buildModelConfig(
@@ -117,10 +108,16 @@ function buildModelConfig(
   let reasoning: boolean;
   let input: ("text" | "image")[];
 
+  const showThinkingResult = show
+    ? buildThinkingLevelMapFromShow(show.thinking)
+    : undefined;
+
   if (show) {
     // Primary: real /api/show data
     contextWindow = extractContextLength(show.model_info ?? {});
-    reasoning = show.capabilities?.includes("thinking") ?? false;
+    reasoning = showThinkingResult
+      ? showThinkingResult.supportsThinking
+      : (show.capabilities?.includes("thinking") ?? false);
     input = show.capabilities?.includes("vision")
       ? ["text", "image"]
       : ["text"];
@@ -131,9 +128,9 @@ function buildModelConfig(
     input = fallback.input;
   }
 
-  // Build thinkingLevelMap from models.dev reasoning_options
+  // Prefer /api/show thinking metadata; fall back to models.dev reasoning_options
   const thinkingLevelMap = reasoning
-    ? buildThinkingLevelMap(fallback.reasoning_options)
+    ? showThinkingResult?.map ?? buildThinkingLevelMap(fallback.reasoning_options)
     : undefined;
 
   return {
@@ -178,10 +175,11 @@ export async function discoverModels(
   if (isOffline()) {
     const cached = readCache({ ignoreTTL: true });
     if (cached) {
+      const modelsDevData = await getModelsDevData(); // offline: disk cache or empty Map, no fetch
       const models: ProviderModelConfig[] = [];
       const sources: Record<ModelSource, number> = { ollama: 0, modelsdev: 0, inference: 0 };
       for (const entry of cached.models) {
-        const { data: fallback, source } = resolveFallbackOffline(entry);
+        const { data: fallback, source } = resolveFallback(entry.id, modelsDevData);
         const actualSource = entry.show ? "ollama" : (entry.source !== "ollama" ? entry.source : source);
         models.push(buildModelConfig(entry.id, entry.show, fallback, actualSource));
         sources[actualSource]++;
@@ -198,12 +196,14 @@ export async function discoverModels(
 
   // MODE: models.dev only — bypass /api/show entirely
   if (mode === "modelsdev") {
-    const modelsDevData = await getModelsDevData();
-    if (modelsDevData.size === 0) {
+    const modelsDevData = force
+      ? await forceRefreshModelsDevData()
+      : await getModelsDevData();
+    if (!modelsDevData || modelsDevData.size === 0) {
       return {
         count: 0,
         sources: { ollama: 0, modelsdev: 0, inference: 0 },
-        error: "models.dev data unavailable",
+        error: !modelsDevData ? "models.dev refresh failed" : "models.dev data unavailable",
       };
     }
 
@@ -230,6 +230,10 @@ export async function discoverModels(
   const cached = !force ? readCache() : null;
   if (cached) {
     const modelsDevData = await getModelsDevData(); // always fetch for reasoning_options
+    maybeRefreshModelsDevForMissingModels(
+      cached.models.map((entry) => entry.id),
+      modelsDevData,
+    );
 
     const models: ProviderModelConfig[] = [];
     const sources: Record<ModelSource, number> = { ollama: 0, modelsdev: 0, inference: 0 };
@@ -279,6 +283,7 @@ export async function discoverModels(
 
   // Step 3: Always fetch models.dev for reasoning_options (not just on failure)
   const modelsDevData = await getModelsDevData();
+  maybeRefreshModelsDevForMissingModels(modelIds, modelsDevData);
 
   // Step 4: Build configs with source tracking
   const entries: CacheEntry[] = [];

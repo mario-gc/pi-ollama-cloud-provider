@@ -113,7 +113,7 @@ function buildRefreshSubmenu(
       label: "From models.dev",
       currentValue: "→",
       values: ["→"],
-      description: "Bypass /api/show, use models.dev metadata directly",
+      description: "Force a live models.dev fetch, bypassing /api/show; keeps existing data on failure",
     },
   ];
 
