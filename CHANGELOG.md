@@ -7,10 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-- 
+- Missing model IDs now trigger a background models.dev refresh,
+  throttled to once per 24 hours and deduplicated with in-flight
+  refreshes.
 
 ### Changed
-- 
+- Menu "From models.dev" now forces a live models.dev fetch and keeps
+  existing cache and registration unchanged on failure.
 
 ### Fixed
 - DeepSeek V4 name-inference output cap lowered from 1,048,576 to 65,536.

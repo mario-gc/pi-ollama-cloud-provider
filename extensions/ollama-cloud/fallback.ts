@@ -3,6 +3,7 @@
  *
  * Fetches the ollama-cloud section on-demand when /api/show fails.
  * Cached locally with 7-day TTL; expired cache is served stale and refreshed in the background.
+ * Missing model IDs trigger a background refresh at most once per 24 hours.
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -11,6 +12,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 const MODELS_DEV_URL = "https://models.dev/api.json";
 const MODELS_DEV_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days (metadata changes rarely)
+const MODELS_DEV_MISS_REFRESH_MS = 24 * 60 * 60 * 1000; // 24 hours
 const FETCH_TIMEOUT_MS = 15_000;
 
 // --- Types ---
@@ -45,69 +47,146 @@ export interface ResolvedModelData {
 
 // --- Cache ---
 
+interface ModelsDevCacheData {
+  timestamp: number;
+  models: Map<string, ModelsDevModelData>;
+}
+
 function getModelsDevCacheFile(): string {
   const dir = join(getAgentDir(), "cache", "ollama-cloud");
   mkdirSync(dir, { recursive: true });
   return join(dir, "models-dev.json");
 }
 
-function readModelsDevCache(options?: { ignoreTTL?: boolean }): Map<string, ModelsDevModelData> | null {
+function readModelsDevCache(options?: { ignoreTTL?: boolean }): ModelsDevCacheData | null {
   try {
     const file = getModelsDevCacheFile();
     if (!existsSync(file)) return null;
     const raw = readFileSync(file, "utf-8");
-    const data = JSON.parse(raw) as { timestamp: number; models: Record<string, ModelsDevModelData> };
-    if (!options?.ignoreTTL && Date.now() - data.timestamp > MODELS_DEV_TTL_MS) return null;
-    return new Map(Object.entries(data.models));
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const data = parsed as Record<string, unknown>;
+    const timestamp = data.timestamp;
+    if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) return null;
+    const models = data.models;
+    if (!models || typeof models !== "object" || Array.isArray(models)) return null;
+    if (!options?.ignoreTTL && Date.now() - timestamp > MODELS_DEV_TTL_MS) return null;
+    return {
+      timestamp,
+      models: new Map(Object.entries(models as Record<string, ModelsDevModelData>)),
+    };
   } catch {
     return null;
   }
 }
 
-function writeModelsDevCache(models: Record<string, ModelsDevModelData>): void {
+function writeModelsDevCache(models: Record<string, ModelsDevModelData>): number {
+  const timestamp = Date.now();
   try {
     const dir = join(getAgentDir(), "cache", "ollama-cloud");
     mkdirSync(dir, { recursive: true });
     writeFileSync(
       getModelsDevCacheFile(),
-      JSON.stringify({ timestamp: Date.now(), models }, null, 2),
+      JSON.stringify({ timestamp, models }, null, 2),
     );
   } catch {
     // Ignore
   }
+  return timestamp;
 }
 
 // --- Lazy fetch (only called when /api/show fails) ---
 
-let modelsDevCache: Map<string, ModelsDevModelData> | null | "loading" | "failed" = null;
+let modelsDevCache: Map<string, ModelsDevModelData> | null = null;
+let modelsDevCacheTimestamp: number | null = null;
+let lastRefreshAttemptAt: number | null = null;
+let refreshPromise: Promise<Map<string, ModelsDevModelData> | null> | null = null;
 
 function isOffline(): boolean {
   return process.env.PI_OFFLINE === "1" || process.env.PI_OFFLINE === "true";
+}
+
+function parseModelsDevPayload(data: unknown): Record<string, ModelsDevModelData> | null {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const ollamaCloud = (data as Record<string, unknown>)["ollama-cloud"];
+  if (!ollamaCloud || typeof ollamaCloud !== "object" || Array.isArray(ollamaCloud)) return null;
+  const models = (ollamaCloud as Record<string, unknown>).models;
+  if (!models || typeof models !== "object" || Array.isArray(models)) return null;
+  const entries = Object.entries(models as Record<string, unknown>);
+  if (entries.length === 0) return null;
+  for (const [, value] of entries) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  }
+  return models as Record<string, ModelsDevModelData>;
+}
+
+async function fetchAndStoreModelsDev(): Promise<Map<string, ModelsDevModelData> | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(MODELS_DEV_URL, { signal: controller.signal });
+    if (!res.ok) return null;
+    const models = parseModelsDevPayload(await res.json());
+    if (!models) return null;
+    const timestamp = writeModelsDevCache(models);
+    modelsDevCache = new Map(Object.entries(models));
+    modelsDevCacheTimestamp = timestamp;
+    return modelsDevCache;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function refreshModelsDevCache(): Promise<Map<string, ModelsDevModelData> | null> {
+  if (isOffline()) return Promise.resolve(null);
+  if (refreshPromise) return refreshPromise;
+  lastRefreshAttemptAt = Date.now();
+  let request!: Promise<Map<string, ModelsDevModelData> | null>;
+  request = fetchAndStoreModelsDev().finally(() => {
+    if (refreshPromise === request) refreshPromise = null;
+  });
+  refreshPromise = request;
+  return request;
+}
+
+export async function forceRefreshModelsDevData(): Promise<Map<string, ModelsDevModelData> | null> {
+  return refreshModelsDevCache();
+}
+
+export function maybeRefreshModelsDevForMissingModels(
+  modelIds: string[],
+  data: Map<string, ModelsDevModelData>,
+): void {
+  if (isOffline()) return;
+  if (modelsDevCacheTimestamp === null) return;
+  if (Date.now() - modelsDevCacheTimestamp < MODELS_DEV_MISS_REFRESH_MS) return;
+  if (
+    lastRefreshAttemptAt !== null &&
+    Date.now() - lastRefreshAttemptAt < MODELS_DEV_MISS_REFRESH_MS
+  ) return;
+  if (modelIds.every((id) => data.has(id))) return;
+  void refreshModelsDevCache();
 }
 
 export async function getModelsDevData(): Promise<Map<string, ModelsDevModelData>> {
   // OFFLINE MODE: use disk cache (even if expired), never fetch
   if (isOffline()) {
     const diskOffline = readModelsDevCache({ ignoreTTL: true });
-    return diskOffline ?? new Map();
+    return diskOffline?.models ?? new Map();
   }
 
-  if (modelsDevCache && modelsDevCache !== "loading" && modelsDevCache !== "failed") {
+  if (modelsDevCache) {
     return modelsDevCache;
-  }
-  if (modelsDevCache === "loading") {
-    // Wait for in-flight request
-    while (modelsDevCache === "loading") {
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    return modelsDevCache === "failed" ? new Map() : modelsDevCache!;
   }
 
   // Try disk cache (fresh)
   const disk = readModelsDevCache();
   if (disk) {
-    modelsDevCache = disk;
-    return disk;
+    modelsDevCache = disk.models;
+    modelsDevCacheTimestamp = disk.timestamp;
+    return disk.models;
   }
 
   // Stale-while-revalidate: serve stale cache immediately and refresh in the
@@ -115,52 +194,15 @@ export async function getModelsDevData(): Promise<Map<string, ModelsDevModelData
   // (which was adding ~5s to every launch when the cache expired).
   const stale = readModelsDevCache({ ignoreTTL: true });
   if (stale) {
-    modelsDevCache = stale;
+    modelsDevCache = stale.models;
+    modelsDevCacheTimestamp = stale.timestamp;
     void refreshModelsDevCache();
-    return stale;
+    return stale.models;
   }
 
   // No cache at all (first run) — must fetch synchronously
-  modelsDevCache = "loading";
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  try {
-    const res = await fetch(MODELS_DEV_URL, { signal: controller.signal });
-    if (!res.ok) throw new Error(`status ${res.status}`);
-    const data = (await res.json()) as Record<string, unknown>;
-    const ollamaCloud = data["ollama-cloud"] as { models?: Record<string, ModelsDevModelData> };
-    const models = ollamaCloud?.models ?? {};
-    writeModelsDevCache(models);
-    modelsDevCache = new Map(Object.entries(models));
-    return modelsDevCache;
-  } catch {
-    modelsDevCache = "failed";
-    return new Map();
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-// --- Background refresh (stale-while-revalidate) ---
-// Fetches models.dev data without blocking the caller. Updates the in-memory
-// cache and disk cache on success; on failure leaves the stale cache in place
-// so the next startup retries.
-async function refreshModelsDevCache(): Promise<void> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  try {
-    const res = await fetch(MODELS_DEV_URL, { signal: controller.signal });
-    if (!res.ok) return;
-    const data = (await res.json()) as Record<string, unknown>;
-    const ollamaCloud = data["ollama-cloud"] as { models?: Record<string, ModelsDevModelData> };
-    const models = ollamaCloud?.models ?? {};
-    writeModelsDevCache(models);
-    modelsDevCache = new Map(Object.entries(models));
-  } catch {
-    // Keep stale cache; next startup will retry.
-  } finally {
-    clearTimeout(timeout);
-  }
+  const refreshed = await refreshModelsDevCache();
+  return refreshed ?? new Map();
 }
 
 // --- Name-based inference (last resort) ---

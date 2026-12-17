@@ -87,7 +87,7 @@ Opens an interactive TUI menu with the following options:
 | Option | Description |
 |--------|-------------|
 | **From Ollama API** | Fetches `/api/show` for all models, falls back to models.dev if needed (default) |
-| **From models.dev** | Bypasses `/api/show`, uses models.dev metadata directly for all models |
+| **From models.dev** | Forces a live models.dev fetch, bypasses `/api/show`, and uses models.dev metadata directly for all models |
 
 After refresh, the menu shows the source breakdown: e.g., `Registered 39 models (28 ollama, 10 modelsdev, 1 inference)`.
 
@@ -109,7 +109,7 @@ On first startup (or when cache expires):
 1. **Fetch model IDs** — `GET https://ollama.com/v1/models` returns all available model IDs
 2. **Fetch per-model details** — `POST https://ollama.com/api/show` for each model (parallel, 10s timeout each)
 3. **Extract metadata** — context length from `model_info.*.context_length`, capabilities from `capabilities` array
-4. **Fetch models.dev** — `reasoning_options` fetched for every model to determine supported thinking levels (cached for 7 days, stale-while-revalidate)
+4. **Fetch models.dev** — `reasoning_options` fetched for every model to determine supported thinking levels (cached for 7 days, stale-while-revalidate). Cached model IDs missing from models.dev trigger one non-blocking background refresh when the cache is at least 24 hours old.
 5. **Build thinking level map** — per-model `thinkingLevelMap` built from models.dev `reasoning_options`; models without metadata default to `off`, `high`, `max`
 6. **Register provider** — all models registered with pi under the `ollama-cloud` provider, including per-model `thinkingLevelMap`
 7. **Write cache** — results cached to `~/.pi/agent/cache/ollama-cloud/models.json`
@@ -153,12 +153,17 @@ Ollama's `max` reasoning effort.
 
 Each cache entry tracks its source: `ollama` (from `/api/show`), `modelsdev` (from models.dev), or `inference` (name-based).
 
+The models.dev cache uses stale-while-revalidate: expired cache is served
+immediately and refreshed in the background. When discovered model IDs are
+missing from the models.dev data, a background refresh starts if the cache is
+at least 24 hours old, at most once per 24 hours.
+
 ### Refresh Sources
 
 The `/ollama-cloud` menu lets you choose the refresh source:
 
 - **From Ollama API** — hits `/api/show` for all models, uses fallback chain for failures. Most accurate but slowest.
-- **From models.dev** — bypasses `/api/show` entirely, uses models.dev metadata for all models. Fast, but may lack the latest models.
+- **From models.dev** — forces a live models.dev fetch with a 15-second timeout, bypassing `/api/show`. On success it updates both caches and re-registers models. On failure it shows an error and leaves existing cache and registration unchanged.
 
 ## Configuration
 

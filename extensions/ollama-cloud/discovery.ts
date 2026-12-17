@@ -17,6 +17,8 @@ import type { OllamaShowResponse, CacheEntry, CacheData, ModelSource } from "./c
 import { readCache, writeCache } from "./cache.ts";
 import {
   getModelsDevData,
+  forceRefreshModelsDevData,
+  maybeRefreshModelsDevForMissingModels,
   resolveFromModelsDev,
   inferFromName,
   type ModelsDevModelData,
@@ -198,12 +200,14 @@ export async function discoverModels(
 
   // MODE: models.dev only — bypass /api/show entirely
   if (mode === "modelsdev") {
-    const modelsDevData = await getModelsDevData();
-    if (modelsDevData.size === 0) {
+    const modelsDevData = force
+      ? await forceRefreshModelsDevData()
+      : await getModelsDevData();
+    if (!modelsDevData || modelsDevData.size === 0) {
       return {
         count: 0,
         sources: { ollama: 0, modelsdev: 0, inference: 0 },
-        error: "models.dev data unavailable",
+        error: !modelsDevData ? "models.dev refresh failed" : "models.dev data unavailable",
       };
     }
 
@@ -230,6 +234,10 @@ export async function discoverModels(
   const cached = !force ? readCache() : null;
   if (cached) {
     const modelsDevData = await getModelsDevData(); // always fetch for reasoning_options
+    maybeRefreshModelsDevForMissingModels(
+      cached.models.map((entry) => entry.id),
+      modelsDevData,
+    );
 
     const models: ProviderModelConfig[] = [];
     const sources: Record<ModelSource, number> = { ollama: 0, modelsdev: 0, inference: 0 };
@@ -279,6 +287,7 @@ export async function discoverModels(
 
   // Step 3: Always fetch models.dev for reasoning_options (not just on failure)
   const modelsDevData = await getModelsDevData();
+  maybeRefreshModelsDevForMissingModels(modelIds, modelsDevData);
 
   // Step 4: Build configs with source tracking
   const entries: CacheEntry[] = [];
