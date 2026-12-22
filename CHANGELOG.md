@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - 
 
 ### Changed
+- 
+
+### Fixed
+- 
+
+## [0.7.0] - 2026-12-22
+
+### Changed
 - README shortcut names and models.dev refresh lifecycle documentation updated
   to current pi behavior.
 
