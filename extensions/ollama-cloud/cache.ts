@@ -2,7 +2,7 @@
  * Persistent cache for Ollama Cloud model discovery.
  *
  * Stores raw /api/show responses at ~/.pi/agent/cache/ollama-cloud/models.json
- * with a configurable TTL.
+ * with a fixed 1-hour TTL (CACHE_TTL_MS).
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";

@@ -9,11 +9,27 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import { discoverModels } from "./discovery.ts";
+import { readCache } from "./cache.ts";
+import {
+  abortModelsDevRefresh,
+  triggerModelsDevRefreshOnSessionStart,
+} from "./fallback.ts";
 import { buildMainMenu } from "./menu.ts";
 
 export default async function (pi: ExtensionAPI) {
   // Register provider on startup (uses cache if available)
-  await discoverModels(pi);
+  await discoverModels(pi, { allowBackgroundRefresh: false });
+
+  pi.on("session_start", async () => {
+    const cached = readCache({ ignoreTTL: true });
+    triggerModelsDevRefreshOnSessionStart(
+      cached?.models.map((entry) => entry.id) ?? [],
+    );
+  });
+
+  pi.on("session_shutdown", async () => {
+    abortModelsDevRefresh();
+  });
 
   // Interactive menu command
   pi.registerCommand("ollama-cloud", {

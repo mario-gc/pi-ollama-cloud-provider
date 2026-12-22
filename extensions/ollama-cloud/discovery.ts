@@ -167,9 +167,9 @@ export interface DiscoverResult {
 
 export async function discoverModels(
   pi: ExtensionAPI,
-  options: { force?: boolean; mode?: DiscoveryMode } = {},
+  options: { force?: boolean; mode?: DiscoveryMode; allowBackgroundRefresh?: boolean } = {},
 ): Promise<DiscoverResult> {
-  const { force = false, mode = "ollama" } = options;
+  const { force = false, mode = "ollama", allowBackgroundRefresh = true } = options;
 
   // OFFLINE MODE: use only cached data, no network calls
   if (isOffline()) {
@@ -198,7 +198,7 @@ export async function discoverModels(
   if (mode === "modelsdev") {
     const modelsDevData = force
       ? await forceRefreshModelsDevData()
-      : await getModelsDevData();
+      : await getModelsDevData({ allowBackgroundRefresh });
     if (!modelsDevData || modelsDevData.size === 0) {
       return {
         count: 0,
@@ -229,11 +229,13 @@ export async function discoverModels(
   // Try cache first (unless forced)
   const cached = !force ? readCache() : null;
   if (cached) {
-    const modelsDevData = await getModelsDevData(); // always fetch for reasoning_options
-    maybeRefreshModelsDevForMissingModels(
-      cached.models.map((entry) => entry.id),
-      modelsDevData,
-    );
+    const modelsDevData = await getModelsDevData({ allowBackgroundRefresh }); // always fetch for reasoning_options
+    if (allowBackgroundRefresh) {
+      maybeRefreshModelsDevForMissingModels(
+        cached.models.map((entry) => entry.id),
+        modelsDevData,
+      );
+    }
 
     const models: ProviderModelConfig[] = [];
     const sources: Record<ModelSource, number> = { ollama: 0, modelsdev: 0, inference: 0 };
@@ -282,8 +284,10 @@ export async function discoverModels(
   }
 
   // Step 3: Always fetch models.dev for reasoning_options (not just on failure)
-  const modelsDevData = await getModelsDevData();
-  maybeRefreshModelsDevForMissingModels(modelIds, modelsDevData);
+  const modelsDevData = await getModelsDevData({ allowBackgroundRefresh });
+  if (allowBackgroundRefresh) {
+    maybeRefreshModelsDevForMissingModels(modelIds, modelsDevData);
+  }
 
   // Step 4: Build configs with source tracking
   const entries: CacheEntry[] = [];
