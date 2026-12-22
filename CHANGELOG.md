@@ -10,10 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - 
 
 ### Changed
-- 
+- README shortcut names and models.dev refresh lifecycle documentation updated
+  to current pi behavior.
 
 ### Fixed
-- 
+- `/ollama-cloud` Refresh Models submenu now closes with Escape and returns to
+  the main menu.
+- Fullscreen PageUp/PageDown now reaches the `/ollama-cloud` menu list via
+  `capturesViewportInput`.
+- `/ollama-cloud` now returns an error notification in non-TUI modes instead of
+  calling `ctx.ui.custom()`.
+- Background models.dev refresh no longer starts in the extension factory.
+  Stale cache is served at startup, refresh starts at session start, and
+  in-flight refresh aborts at session shutdown.
 
 ## [0.6.0] - 2026-12-17
 
