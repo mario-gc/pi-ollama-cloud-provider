@@ -1,8 +1,9 @@
 /**
  * Fallback metadata from https://models.dev/api.json
  *
- * Fetches the ollama-cloud section on-demand when /api/show fails.
+ * Always loaded for fallback metadata (/api/show gaps, reasoning_options, maxTokens).
  * Cached locally with 7-day TTL; expired cache is served stale and refreshed in the background.
+ * Background refresh is session-scoped: triggered on session_start and aborted on session_shutdown.
  * Missing model IDs trigger a background refresh at most once per 24 hours.
  */
 
@@ -42,7 +43,7 @@ export interface ResolvedModelData {
   maxTokens: number;
   reasoning: boolean;
   input: ("text" | "image")[];
-  reasoning_options?: ReasoningOption[]; // NEW — passed through for thinkingLevelMap
+  reasoning_options?: ReasoningOption[]; // passed through for thinkingLevelMap
 }
 
 // --- Cache ---
@@ -95,12 +96,13 @@ function writeModelsDevCache(models: Record<string, ModelsDevModelData>): number
   return timestamp;
 }
 
-// --- Lazy fetch (only called when /api/show fails) ---
+// --- Fetch and cache (always loaded for fallback metadata) ---
 
 let modelsDevCache: Map<string, ModelsDevModelData> | null = null;
 let modelsDevCacheTimestamp: number | null = null;
 let lastRefreshAttemptAt: number | null = null;
 let refreshPromise: Promise<Map<string, ModelsDevModelData> | null> | null = null;
+let refreshController: AbortController | null = null;
 
 function isOffline(): boolean {
   return process.env.PI_OFFLINE === "1" || process.env.PI_OFFLINE === "true";
@@ -120,11 +122,16 @@ function parseModelsDevPayload(data: unknown): Record<string, ModelsDevModelData
   return models as Record<string, ModelsDevModelData>;
 }
 
-async function fetchAndStoreModelsDev(): Promise<Map<string, ModelsDevModelData> | null> {
+async function fetchAndStoreModelsDev(
+  signal?: AbortSignal,
+): Promise<Map<string, ModelsDevModelData> | null> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const combinedSignal = signal
+    ? AbortSignal.any([signal, controller.signal])
+    : controller.signal;
   try {
-    const res = await fetch(MODELS_DEV_URL, { signal: controller.signal });
+    const res = await fetch(MODELS_DEV_URL, { signal: combinedSignal });
     if (!res.ok) return null;
     const models = parseModelsDevPayload(await res.json());
     if (!models) return null;
@@ -143,12 +150,21 @@ function refreshModelsDevCache(): Promise<Map<string, ModelsDevModelData> | null
   if (isOffline()) return Promise.resolve(null);
   if (refreshPromise) return refreshPromise;
   lastRefreshAttemptAt = Date.now();
+  const controller = new AbortController();
+  refreshController = controller;
   let request!: Promise<Map<string, ModelsDevModelData> | null>;
-  request = fetchAndStoreModelsDev().finally(() => {
+  request = fetchAndStoreModelsDev(controller.signal).finally(() => {
     if (refreshPromise === request) refreshPromise = null;
+    if (refreshController === controller) refreshController = null;
   });
   refreshPromise = request;
   return request;
+}
+
+export function abortModelsDevRefresh(): void {
+  refreshController?.abort();
+  refreshController = null;
+  refreshPromise = null;
 }
 
 export async function forceRefreshModelsDevData(): Promise<Map<string, ModelsDevModelData> | null> {
@@ -170,7 +186,10 @@ export function maybeRefreshModelsDevForMissingModels(
   void refreshModelsDevCache();
 }
 
-export async function getModelsDevData(): Promise<Map<string, ModelsDevModelData>> {
+export async function getModelsDevData(
+  options?: { allowBackgroundRefresh?: boolean },
+): Promise<Map<string, ModelsDevModelData>> {
+  const allowBackgroundRefresh = options?.allowBackgroundRefresh ?? true;
   // OFFLINE MODE: use disk cache (even if expired), never fetch
   if (isOffline()) {
     const diskOffline = readModelsDevCache({ ignoreTTL: true });
@@ -196,13 +215,47 @@ export async function getModelsDevData(): Promise<Map<string, ModelsDevModelData
   if (stale) {
     modelsDevCache = stale.models;
     modelsDevCacheTimestamp = stale.timestamp;
-    void refreshModelsDevCache();
+    if (allowBackgroundRefresh) {
+      void refreshModelsDevCache();
+    }
     return stale.models;
   }
 
   // No cache at all (first run) — must fetch synchronously
   const refreshed = await refreshModelsDevCache();
   return refreshed ?? new Map();
+}
+
+export function triggerModelsDevRefreshOnSessionStart(modelIds: string[]): void {
+  if (isOffline()) return;
+
+  let models = modelsDevCache;
+  let timestamp = modelsDevCacheTimestamp;
+
+  if (models === null || timestamp === null) {
+    const disk = readModelsDevCache({ ignoreTTL: true });
+    if (!disk) {
+      if (
+        lastRefreshAttemptAt !== null &&
+        Date.now() - lastRefreshAttemptAt < MODELS_DEV_MISS_REFRESH_MS
+      ) {
+        return;
+      }
+      void refreshModelsDevCache();
+      return;
+    }
+    modelsDevCache = disk.models;
+    modelsDevCacheTimestamp = disk.timestamp;
+    models = disk.models;
+    timestamp = disk.timestamp;
+  }
+
+  if (Date.now() - timestamp > MODELS_DEV_TTL_MS) {
+    void refreshModelsDevCache();
+    return;
+  }
+
+  maybeRefreshModelsDevForMissingModels(modelIds, models);
 }
 
 // --- Name-based inference (last resort) ---
@@ -244,7 +297,7 @@ export function inferFromName(modelId: string): ResolvedModelData {
   return { contextWindow: 128_000, maxTokens: 32_768, reasoning: false, input: ["text"], reasoning_options: undefined };
 }
 
-// --- Resolve from models.dev (only called when /api/show failed) ---
+// --- Resolve from models.dev (fallback metadata when /api/show lacks data) ---
 
 export function resolveFromModelsDev(
   id: string,

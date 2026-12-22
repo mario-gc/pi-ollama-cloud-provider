@@ -60,7 +60,7 @@ export OLLAMA_CLOUD_API_KEY="your-key"
 
 ### 3. Select a model
 
-Start pi and use `/model`, `Ctrl+P` (cycle), or `Ctrl+L` (list) to select an Ollama Cloud model. All available models appear under the `ollama-cloud` provider.
+Start pi and use `/model`, `Ctrl+P` (cycle), or `Ctrl+L` (open model selector) to select an Ollama Cloud model. All available models appear under the `ollama-cloud` provider.
 
 ## Available Models
 
@@ -109,11 +109,14 @@ On first startup (or when cache expires):
 1. **Fetch model IDs** — `GET https://ollama.com/v1/models` returns all available model IDs
 2. **Fetch per-model details** — `POST https://ollama.com/api/show` for each model (parallel, 10s timeout each)
 3. **Extract metadata** — context length from `model_info.*.context_length`, capabilities from `capabilities` array
-4. **Fetch models.dev** — cached for 7 days with stale-while-revalidate and used
-   for fallback metadata (`reasoning_options` and `limit.output` / `maxTokens`,
-   since `/api/show` has no output-token limit field). Cached model IDs missing
-   from models.dev trigger one non-blocking background refresh when the cache
-   is at least 24 hours old.
+4. **Fetch models.dev** — loaded during startup from the disk cache, or
+   fetched synchronously on first run. Cached for 7 days and used for fallback
+   metadata (`reasoning_options` and `limit.output` / `maxTokens`, since
+   `/api/show` has no output-token limit field). Expired cache is served
+   immediately at startup without starting a background fetch; a background
+   refresh starts when a session starts and is aborted when it shuts down.
+   Cached model IDs missing from models.dev trigger a background refresh when
+   the cache is at least 24 hours old, at most once per 24 hours.
 5. **Build thinking level map** — per-model `thinkingLevelMap` built from
    `/api/show` `thinking` when present, else models.dev `reasoning_options`,
    else the default `off`, `high`, `max`
@@ -124,7 +127,7 @@ On first startup (or when cache expires):
 
 If `/api/show` fails for a model (network issue, rate limit, new model not yet indexed), metadata is resolved through:
 
-1. **https://models.dev/api.json** — fetches the `ollama-cloud` section (cached separately for 7 days, stale-while-revalidate). Always fetched at startup as fallback for `reasoning_options` thinking-level metadata and `maxTokens` (`limit.output`).
+1. **https://models.dev/api.json** — provides the `ollama-cloud` section (cached separately for 7 days). Loaded during startup for fallback `reasoning_options` thinking-level metadata and `maxTokens` (`limit.output`), from the disk cache or a first-run fetch. Expired cache is served immediately and refreshed in the background after a session starts; that refresh is aborted if the session shuts down first.
 2. **Name-based inference** — pattern matching on model ID (e.g., `kimi-*` → 262K context, reasoning enabled)
 3. **Safe defaults** — 128K context, 32K max output, text-only, no reasoning
 
@@ -133,7 +136,7 @@ All fallback metadata uses zero cost since Ollama Cloud uses flat subscription p
 ### Thinking Levels
 
 Models that support thinking expose their available levels in pi's thinking
-selector (`Ctrl+K` or `/think`). Each model shows only the levels it supports.
+selector (`/thinking` or `Shift+Tab`). Each model shows only the levels it supports.
 The thinking level map is built from `/api/show` `thinking` metadata when
 present, falling back to models.dev `reasoning_options` when `/api/show`
 omits it, and finally to the default `off`, `high`, `max` map when neither
@@ -177,10 +180,14 @@ value for each selected level, including `"none"` for off.
 
 Each cache entry tracks its source: `ollama` (from `/api/show`), `modelsdev` (from models.dev), or `inference` (name-based).
 
-The models.dev cache uses stale-while-revalidate: expired cache is served
-immediately and refreshed in the background. When discovered model IDs are
-missing from the models.dev data, a background refresh starts if the cache is
-at least 24 hours old, at most once per 24 hours.
+Stale models.dev cache is served immediately at startup without starting a
+background fetch. A background refresh starts when a pi session starts and is
+aborted when the session shuts down. A session that ends before the refresh
+finishes, such as a short print or JSON run, leaves the cache unchanged; only
+models.dev fallback metadata (`reasoning_options` and `maxTokens`) is affected.
+When discovered model IDs are missing from the models.dev data, a background
+refresh starts if the cache is at least 24 hours old, at most once per 24 hours.
+The cache itself expires after 7 days.
 
 ### Refresh Sources
 
@@ -245,7 +252,7 @@ Some Ollama Cloud models may reject the `developer` message role. The extension 
 | **Model discovery** | `ollama launch pi` or `--model qwen3.5:cloud` | Dynamic — fetches all available cloud models |
 | **Use when** | You're running Ollama locally and want the default experience | You want direct cloud access without a local server |
 
-**You can use both at the same time.** The providers live under different names, so you can switch between them with `/model`, `Ctrl+P`, or `Ctrl+L`.
+**You can use both at the same time.** The providers live under different names, so you can switch between them with `/model`, `Ctrl+P`, or `Ctrl+L` (open model selector).
 
 ## Contributing
 
