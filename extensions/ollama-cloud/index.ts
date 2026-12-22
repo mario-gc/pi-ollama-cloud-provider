@@ -19,6 +19,11 @@ export default async function (pi: ExtensionAPI) {
   pi.registerCommand("ollama-cloud", {
     description: "Ollama Cloud management menu",
     handler: async (_args: string, ctx) => {
+      if (ctx.mode !== "tui") {
+        ctx.ui.notify("/ollama-cloud requires TUI mode", "error");
+        return;
+      }
+
       const settingsTheme = getSettingsListTheme();
 
       await ctx.ui.custom((tui, theme, _kb, done) => {
@@ -33,6 +38,9 @@ export default async function (pi: ExtensionAPI) {
         );
 
         return {
+          get capturesViewportInput() {
+            return current.capturesViewportInput;
+          },
           render(width: number) {
             return current.render(width);
           },

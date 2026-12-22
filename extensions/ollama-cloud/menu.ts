@@ -149,7 +149,7 @@ function buildRefreshSubmenu(
         notify(`Registered ${result.count} models (${sourceSummary})`, "info");
       }
     },
-    () => {},
+    subDone,
   );
 }
 
@@ -251,6 +251,7 @@ export function buildMainMenu(
   container.addChild(currentList);
 
   return {
+    capturesViewportInput: currentList.capturesViewportInput,
     render(width: number) {
       return container.render(width);
     },
