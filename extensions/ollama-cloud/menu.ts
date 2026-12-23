@@ -9,6 +9,7 @@ import { getSettingsListTheme, Theme } from "@earendil-works/pi-coding-agent";
 import { Container, type Component, type SettingItem, SettingsList } from "@earendil-works/pi-tui";
 import { discoverModels, registerProvider, OLLAMA_BASE } from "./discovery.ts";
 import { readCache, getCacheInfo, type ModelSource } from "./cache.ts";
+import { isOffline } from "./offline.ts";
 
 // --- Status submenu ---
 
@@ -18,7 +19,7 @@ function buildStatusSubmenu(
   sources: Record<ModelSource, number>,
   done: () => void,
 ): Component {
-  const isOffline = process.env.PI_OFFLINE === "1" || process.env.PI_OFFLINE === "true";
+  const offline = isOffline();
   const cacheInfo = getCacheInfo();
 
   const sourceLabels: Record<ModelSource, string> = {
@@ -41,10 +42,10 @@ function buildStatusSubmenu(
     {
       id: "mode",
       label: "Mode",
-      currentValue: isOffline ? "Offline" : "Online",
-      values: [isOffline ? "offline" : "online"],
-      description: isOffline
-        ? "PI_OFFLINE=1 — no network calls; using cached data only"
+      currentValue: offline ? "Offline" : "Online",
+      values: [offline ? "offline" : "online"],
+      description: offline
+        ? "PI_OFFLINE is set — no network calls; using cached data only"
         : "Online — normal operation with live API calls",
     },
     {
@@ -123,7 +124,7 @@ function buildRefreshSubmenu(
     settingsTheme,
     async (id) => {
       // Offline guard — should not be reachable, but handle defensively
-      if (process.env.PI_OFFLINE === "1" || process.env.PI_OFFLINE === "true") {
+      if (isOffline()) {
         notify("Cannot refresh: offline mode", "error");
         subDone();
         onRebuild(
@@ -164,7 +165,7 @@ export function buildMainMenu(
   done: () => void,
   onRebuild: (comp: Component) => void,
 ): Component {
-  const isOffline = process.env.PI_OFFLINE === "1" || process.env.PI_OFFLINE === "true";
+  const offline = isOffline();
   const cacheInfo = getCacheInfo();
   const cached = readCache();
   const modelCount = cached ? cached.models.length : 0;
@@ -173,7 +174,7 @@ export function buildMainMenu(
     { ollama: 0, modelsdev: 0, inference: 0 } as Record<ModelSource, number>,
   ) : { ollama: 0, modelsdev: 0, inference: 0 };
 
-  const refreshItem: SettingItem = isOffline
+  const refreshItem: SettingItem = offline
     ? {
         id: "refresh",
         label: "Refresh Models",
@@ -212,9 +213,9 @@ export function buildMainMenu(
     {
       id: "cache_info",
       label: "Cache Info",
-      currentValue: cacheInfo.exists ? `${cacheInfo.age} ago` : (isOffline ? "Not cached" : "Empty"),
+      currentValue: cacheInfo.exists ? `${cacheInfo.age} ago` : (offline ? "Not cached" : "Empty"),
       values: [cacheInfo.exists ? "hit" : "miss"],
-      description: isOffline
+      description: offline
         ? (cacheInfo.exists
             ? `Offline mode — using cached data regardless of TTL`
             : `Offline mode — no cached data available; models may not load`)
@@ -228,7 +229,7 @@ export function buildMainMenu(
   container.addChild(
     new (class {
       render(_width: number) {
-        const title = isOffline ? tuiTheme.fg("accent", tuiTheme.bold("Ollama Cloud (offline)")) : tuiTheme.fg("accent", tuiTheme.bold("Ollama Cloud"));
+        const title = offline ? tuiTheme.fg("accent", tuiTheme.bold("Ollama Cloud (offline)")) : tuiTheme.fg("accent", tuiTheme.bold("Ollama Cloud"));
         return [title, ""];
       }
       invalidate() {}
