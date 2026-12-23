@@ -14,7 +14,7 @@ import {
   type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import { discoverModels, registerProvider, OLLAMA_BASE } from "./discovery.ts";
-import { readCache, getCacheInfo, type ModelSource } from "./cache.ts";
+import { getCacheInfo, type ModelSource } from "./cache.ts";
 import { isOffline } from "./offline.ts";
 
 // --- Status submenu ---
@@ -173,12 +173,8 @@ export function buildMainMenu(
 ): Component {
   const offline = isOffline();
   const cacheInfo = getCacheInfo();
-  const cached = readCache();
-  const modelCount = cached ? cached.models.length : 0;
-  const sources = cached ? cached.models.reduce(
-    (acc, entry) => { acc[entry.source]++; return acc; },
-    { ollama: 0, modelsdev: 0, inference: 0 } as Record<ModelSource, number>,
-  ) : { ollama: 0, modelsdev: 0, inference: 0 };
+  const modelCount = cacheInfo.modelCount;
+  const sources = cacheInfo.sources;
 
   const refreshItem: SettingItem = offline
     ? {
