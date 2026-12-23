@@ -25,12 +25,7 @@ import {
   type ResolvedModelData,
 } from "./fallback.ts";
 import { buildThinkingLevelMap, buildThinkingLevelMapFromShow } from "./thinking-levels.ts";
-
-// --- Offline check ---
-
-function isOffline(): boolean {
-  return process.env.PI_OFFLINE === "1" || process.env.PI_OFFLINE === "true";
-}
+import { isOffline } from "./offline.ts";
 
 export const OLLAMA_BASE = "https://ollama.com";
 const FETCH_TIMEOUT_MS = 10_000;

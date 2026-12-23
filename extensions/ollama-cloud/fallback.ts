@@ -10,6 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { isOffline } from "./offline.ts";
 
 const MODELS_DEV_URL = "https://models.dev/api.json";
 const MODELS_DEV_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days (metadata changes rarely)
@@ -103,10 +104,6 @@ let modelsDevCacheTimestamp: number | null = null;
 let lastRefreshAttemptAt: number | null = null;
 let refreshPromise: Promise<Map<string, ModelsDevModelData> | null> | null = null;
 let refreshController: AbortController | null = null;
-
-function isOffline(): boolean {
-  return process.env.PI_OFFLINE === "1" || process.env.PI_OFFLINE === "true";
-}
 
 function parseModelsDevPayload(data: unknown): Record<string, ModelsDevModelData> | null {
   if (!data || typeof data !== "object" || Array.isArray(data)) return null;
