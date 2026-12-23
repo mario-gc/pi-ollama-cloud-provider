@@ -15,7 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - 
 
 ### Fixed
-- 
+- `/ollama-cloud` menu components now forward mouse wheel and click input to
+  the `SettingsList`, including clicks on items below the title header and
+  after a menu rebuild.
+- `/ollama-cloud` Status submenu now uses TTL-free cache info for model counts
+  and source breakdown, matching the Cache Info display for stale and offline
+  caches.
 
 ## [0.7.0] - 2026-12-22
 

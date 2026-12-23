@@ -82,6 +82,10 @@ Opens an interactive TUI menu with the following options:
 | **Status** | View connection info, source breakdown, and cache status |
 | **Cache Info** | Cache age, size, and model count |
 
+In fullscreen mode, the menu supports mouse wheel scrolling and clicking rows to
+select or open submenus (terminals with SGR mouse reporting; click without
+dragging). Keyboard navigation and Escape work in every mode.
+
 #### Refresh Models Submenu
 
 | Option | Description |
@@ -94,7 +98,9 @@ After refresh, the menu shows the source breakdown: e.g., `Registered 39 models 
 #### Status Submenu
 
 Displays:
-- Total registered models
+- Total registered models (from the cached model snapshot; the cache is read
+  regardless of its 1-hour TTL, so it matches Cache Info for expired and
+  offline caches)
 - Source breakdown (how many models from Ollama API, models.dev, or inference)
 - API endpoint URL
 - Cache status (age, size, model count)
