@@ -204,6 +204,7 @@ The `/ollama-cloud` menu lets you choose the refresh source:
 |----------|-------------|---------|
 | `OLLAMA_CLOUD_API_KEY` | Ollama Cloud API key | *(required)* |
 | `PI_CODING_AGENT_DIR` | Custom pi agent directory | `~/.pi/agent` |
+| `PI_OFFLINE` | Offline mode when set to `1`, `true`, or `yes` (case-insensitive): no network calls, cached data only | *(unset)* |
 
 ### API Key Resolution
 

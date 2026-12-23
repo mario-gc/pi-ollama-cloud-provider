@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-- 
+- Offline mode now recognizes `PI_OFFLINE` values `1`, `true`, and `yes`
+  (case-insensitive, no trimming), matching pi's flag parsing; other values
+  keep the extension online.
 
 ### Changed
 - 
