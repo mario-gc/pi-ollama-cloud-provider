@@ -6,7 +6,13 @@
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { getSettingsListTheme, Theme } from "@earendil-works/pi-coding-agent";
-import { Container, type Component, type SettingItem, SettingsList } from "@earendil-works/pi-tui";
+import {
+  Container,
+  type Component,
+  type SettingItem,
+  SettingsList,
+  type TuiMouseEvent,
+} from "@earendil-works/pi-tui";
 import { discoverModels, registerProvider, OLLAMA_BASE } from "./discovery.ts";
 import { readCache, getCacheInfo, type ModelSource } from "./cache.ts";
 import { isOffline } from "./offline.ts";
@@ -261,6 +267,9 @@ export function buildMainMenu(
     },
     handleInput(data: string) {
       currentList.handleInput(data);
+    },
+    handleMouse(event: TuiMouseEvent) {
+      return container.handleMouse(event);
     },
   };
 }

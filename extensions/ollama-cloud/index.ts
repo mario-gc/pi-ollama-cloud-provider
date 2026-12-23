@@ -8,6 +8,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getSettingsListTheme } from "@earendil-works/pi-coding-agent";
+import type { TuiMouseEvent } from "@earendil-works/pi-tui";
 import { discoverModels } from "./discovery.ts";
 import { readCache } from "./cache.ts";
 import {
@@ -66,6 +67,9 @@ export default async function (pi: ExtensionAPI) {
           handleInput(data: string) {
             current.handleInput?.(data);
             tui.requestRender();
+          },
+          handleMouse(event: TuiMouseEvent) {
+            return current.handleMouse?.(event);
           },
         };
       });
