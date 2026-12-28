@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   keep the extension online.
 
 ### Changed
-- 
+- README authentication guidance updated: API-key resolution order matches pi, and /login ollama-cloud is documented as the recommended stored-credential path.
 
 ### Fixed
 - `/ollama-cloud` menu components now forward mouse wheel and click input to

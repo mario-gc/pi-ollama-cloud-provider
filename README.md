@@ -48,7 +48,15 @@ Sign up at [ollama.com](https://ollama.com) and generate an API key from your ac
 export OLLAMA_CLOUD_API_KEY="your-key"
 ```
 
-**Option B:** Add to `~/.pi/agent/auth.json`:
+**Option B (recommended):** Run `/login ollama-cloud` in pi and enter your API
+key when prompted. Pi stores the credential in the agent directory's
+`auth.json` (default `~/.pi/agent/auth.json`). Run `/logout` (select
+`ollama-cloud`) or `pi auth logout ollama-cloud` to remove the stored
+credential. A stored credential takes precedence over `OLLAMA_CLOUD_API_KEY`.
+
+Alternatively, add the entry to `~/.pi/agent/auth.json`, merging it with any
+existing entries instead of overwriting the file:
+
 ```json
 {
   "ollama-cloud": {
@@ -79,7 +87,7 @@ Opens an interactive TUI menu with the following options:
 | Option | Description |
 |--------|-------------|
 | **Refresh Models** | Submenu to update model list |
-| **Status** | View connection info, source breakdown, and cache status |
+| **Status** | View mode, model metadata, source breakdown, and cache status |
 | **Cache Info** | Cache age, size, and model count |
 
 In fullscreen mode, the menu supports mouse wheel scrolling and clicking rows to
@@ -208,25 +216,37 @@ The `/ollama-cloud` menu lets you choose the refresh source:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `OLLAMA_CLOUD_API_KEY` | Ollama Cloud API key | *(required)* |
+| `OLLAMA_CLOUD_API_KEY` | Ollama Cloud API key | *(required unless a credential is stored in auth.json or --api-key is used)* |
 | `PI_CODING_AGENT_DIR` | Custom pi agent directory | `~/.pi/agent` |
 | `PI_OFFLINE` | Offline mode when set to `1`, `true`, or `yes` (case-insensitive): no network calls, cached data only | *(unset)* |
 
 ### API Key Resolution
 
-The extension resolves the API key in this order:
-1. Environment variable `OLLAMA_CLOUD_API_KEY`
-2. `~/.pi/agent/auth.json` entry for `ollama-cloud`
-3. pi's built-in auth storage
+Pi resolves credentials for `ollama-cloud` in this order:
+
+1. Runtime `--api-key` override (requires `--model` or `--models`; it is not
+   persisted)
+2. A stored credential in the agent directory's `auth.json` (default
+   `~/.pi/agent/auth.json`), for example from `/login ollama-cloud`
+3. The `OLLAMA_CLOUD_API_KEY` environment variable, read through the
+   extension's `apiKey: "$OLLAMA_CLOUD_API_KEY"` setting
+
+A stored `auth.json` credential takes precedence over `OLLAMA_CLOUD_API_KEY`
+when both are set.
 
 ## Troubleshooting
 
 ### No models appear under ollama-cloud
 
-1. Check your API key is set: `echo $OLLAMA_CLOUD_API_KEY`
-2. Run `/ollama-cloud` → **Status** to verify connectivity
-3. Try **Refresh Models** → **From Ollama API**
-4. Check pi's logs for error messages
+1. Check your API key is set with `echo $OLLAMA_CLOUD_API_KEY`, sign in with
+   `/login ollama-cloud`, or check the stored credential in `auth.json`.
+2. Send a prompt with an `ollama-cloud` model to verify the API key is accepted.
+3. Run `/ollama-cloud` → **Status** to check mode, model metadata, and cache
+   status; **Cache Info** shows cache age, size, and model count.
+4. Try **Refresh Models** → **From Ollama API** (or **From models.dev**).
+   Status and Refresh Models do not validate the API key because discovery
+   requests send no Authorization header.
+5. Check pi's logs for error messages
 
 ### Cache not working
 
