@@ -17,11 +17,12 @@
   "files": [
     "extensions/",
     "CHANGELOG.md",
+    "LICENSE",
     "README.md"
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/mario-gc/pi-ollama-cloud-provider"
+    "url": "git+https://github.com/mario-gc/pi-ollama-cloud-provider.git"
   },
   "bugs": {
     "url": "https://github.com/mario-gc/pi-ollama-cloud-provider/issues"

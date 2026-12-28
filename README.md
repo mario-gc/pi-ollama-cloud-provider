@@ -326,9 +326,10 @@ CI runs type checking, unit tests, and package validation on every push to
 ├── tsconfig.json           # TypeScript config for typechecking
 ├── package.json            # pi package manifest (extensions, scripts)
 ├── CHANGELOG.md            # Manually maintained changelog (Keep a Changelog)
+├── LICENSE                 # MIT license text
 └── README.md               # This file
 ```
 
 ## License
 
-MIT
+MIT. See [LICENSE](./LICENSE).
