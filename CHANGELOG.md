@@ -7,13 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-- 
+- MIT LICENSE file added at the repository root.
 
 ### Changed
 - 
 
 ### Fixed
-- 
+- `package.json` `repository.url` now uses the normalized `git+https` VCS URL, removing the npm publish normalization warning.
 
 ## [0.8.0] - 2026-12-28
 
