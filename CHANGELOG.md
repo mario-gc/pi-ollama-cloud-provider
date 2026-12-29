@@ -14,6 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - `package.json` `repository.url` now uses the normalized `git+https` VCS URL, removing the npm publish normalization warning.
+- Online startup with an expired cache now registers models from the cached
+  `models.json` when the model list request fails (network error, non-2xx
+  status, or timeout), without rewriting the cache file. Forced refreshes and
+  startups with no cache file still report an error and register nothing.
+- Provider display name is now `Ollama Cloud` in UI lists such as `/login` and
+  `/logout`; the provider ID and auth key remain `ollama-cloud`.
+- Read-only cache reads no longer create the cache directory.
+- Model discovery accepts a cancellation signal and never writes the cache or
+  registers degraded models when cancelled.
 
 ## [0.8.0] - 2026-12-28
 
