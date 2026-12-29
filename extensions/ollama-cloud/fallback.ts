@@ -182,9 +182,11 @@ export function maybeRefreshModelsDevForMissingModels(
 }
 
 export async function getModelsDevData(
-  options?: { allowBackgroundRefresh?: boolean },
+  options?: { allowBackgroundRefresh?: boolean; allowNetwork?: boolean },
 ): Promise<Map<string, ModelsDevModelData>> {
   const allowBackgroundRefresh = options?.allowBackgroundRefresh ?? true;
+  const allowNetwork = options?.allowNetwork ?? true;
+
   // OFFLINE MODE: use disk cache (even if expired), never fetch
   if (isOffline()) {
     const diskOffline = readModelsDevCache({ ignoreTTL: true });
@@ -204,19 +206,23 @@ export async function getModelsDevData(
   }
 
   // Stale-while-revalidate: serve stale cache immediately and refresh in the
-  // background. Avoids blocking agent startup on a network fetch to models.dev
-  // (which was adding ~5s to every launch when the cache expired).
+  // background when both background refresh and network access are allowed.
   const stale = readModelsDevCache({ ignoreTTL: true });
   if (stale) {
     modelsDevCache = stale.models;
     modelsDevCacheTimestamp = stale.timestamp;
-    if (allowBackgroundRefresh) {
+    if (allowBackgroundRefresh && allowNetwork) {
       void refreshModelsDevCache();
     }
     return stale.models;
   }
 
-  // No cache at all (first run) — must fetch synchronously
+  // No cache at all. A disk-only caller (the extension factory) must not fetch.
+  if (!allowNetwork) {
+    return new Map();
+  }
+
+  // No cache at all (first run) — the foreground caller must fetch synchronously.
   const refreshed = await refreshModelsDevCache();
   return refreshed ?? new Map();
 }
