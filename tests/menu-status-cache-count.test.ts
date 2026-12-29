@@ -45,7 +45,6 @@ function createMenu(): Component {
     () => {},
     () => {},
     () => {},
-    () => {},
   );
 }
 
@@ -122,6 +121,54 @@ describe("buildMainMenu Status submenu — TTL-free cache counts", () => {
     assert.ok(
       lines.some((line) => /^inference\s+1$/.test(line)),
       `expected a Status source row "inference 1" in:\n${lines.join("\n")}`,
+    );
+  });
+
+  it("Escape from Status restores cursor to Status and re-open reads fresh cache without rebuild", () => {
+    writeCache({
+      timestamp: Date.now(),
+      models: [{ id: "m-one", show: null, source: "inference" }],
+    });
+
+    const component = createMenu();
+    component.render(80);
+
+    // Move from Refresh (index 0) to Status (index 1) and open it.
+    component.handleInput?.("\x1b[B");
+    component.handleInput?.("\r");
+
+    assert.ok(
+      component.render(80).some((line) => line.includes("Registered Models")),
+      "Status submenu opened",
+    );
+
+    component.handleInput?.("\x1b");
+
+    const afterEsc = component.render(80);
+    assert.ok(afterEsc.some((line) => line.includes("Cache Info")), "back on main menu");
+    assert.ok(!afterEsc.some((line) => line.includes("Cache TTL")), "Status submenu closed");
+    assert.ok(
+      afterEsc.some((line) => line.startsWith("→ ") && line.includes("Status")),
+      `cursor restored to Status in:\n${afterEsc.join("\n")}`,
+    );
+    assert.ok(
+      !afterEsc.some((line) => line.startsWith("→ ") && line.includes("Refresh Models")),
+      "cursor not reset to Refresh Models",
+    );
+
+    writeCache({
+      timestamp: Date.now(),
+      models: [
+        { id: "m-one", show: null, source: "inference" },
+        { id: "m-two", show: null, source: "inference" },
+      ],
+    });
+
+    component.handleInput?.("\r");
+
+    assert.ok(
+      component.render(80).some((line) => /^Registered Models\s+2$/.test(line.trim())),
+      "re-opened Status shows fresh model count 2",
     );
   });
 });

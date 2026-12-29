@@ -15,7 +15,7 @@ import {
   abortModelsDevRefresh,
   triggerModelsDevRefreshOnSessionStart,
 } from "./fallback.ts";
-import { buildMainMenu } from "./menu.ts";
+import { buildMainMenu, abortActiveMenuRefresh } from "./menu.ts";
 
 export default async function (pi: ExtensionAPI) {
   // Register provider on startup (uses cache if available)
@@ -30,6 +30,7 @@ export default async function (pi: ExtensionAPI) {
 
   pi.on("session_shutdown", async () => {
     abortModelsDevRefresh();
+    abortActiveMenuRefresh();
   });
 
   // Interactive menu command
@@ -42,34 +43,43 @@ export default async function (pi: ExtensionAPI) {
       }
 
       const settingsTheme = getSettingsListTheme();
+      const ui = ctx.ui;
 
-      await ctx.ui.custom((tui, theme, _kb, done) => {
-        let current = buildMainMenu(
+      await ui.custom((tui, theme, _kb, done) => {
+        const menu = buildMainMenu(
           pi,
           theme,
           settingsTheme,
-          ctx.ui.notify.bind(ctx.ui),
-          ctx.ui.setWorkingMessage.bind(ctx.ui),
-          () => { done(undefined as never); },
-          (next) => { current = next; },
+          (message, type) => {
+            ui.notify(message, type);
+            tui.requestRender();
+          },
+          (message) => {
+            ui.setWorkingMessage(message);
+            tui.requestRender();
+          },
+          () => { done(undefined); },
         );
 
         return {
           get capturesViewportInput() {
-            return current.capturesViewportInput;
+            return menu.capturesViewportInput;
           },
           render(width: number) {
-            return current.render(width);
+            return menu.render(width);
           },
           invalidate() {
-            current.invalidate();
+            menu.invalidate();
           },
           handleInput(data: string) {
-            current.handleInput?.(data);
+            menu.handleInput?.(data);
             tui.requestRender();
           },
           handleMouse(event: TuiMouseEvent) {
-            return current.handleMouse?.(event);
+            return menu.handleMouse?.(event);
+          },
+          dispose() {
+            abortActiveMenuRefresh();
           },
         };
       });
