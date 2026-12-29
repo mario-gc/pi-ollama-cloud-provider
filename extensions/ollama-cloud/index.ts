@@ -9,26 +9,118 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import type { TuiMouseEvent } from "@earendil-works/pi-tui";
-import { discoverModels } from "./discovery.ts";
+import {
+  discoverModels,
+  DISCOVERY_ABORTED_ERROR,
+  trackBackgroundDiscovery,
+} from "./discovery.ts";
 import { readCache } from "./cache.ts";
+import { isOffline } from "./offline.ts";
 import {
   abortModelsDevRefresh,
   triggerModelsDevRefreshOnSessionStart,
 } from "./fallback.ts";
 import { buildMainMenu, abortActiveMenuRefresh } from "./menu.ts";
 
-export default async function (pi: ExtensionAPI) {
-  // Register provider on startup (uses cache if available)
-  await discoverModels(pi, { allowBackgroundRefresh: false });
+let sessionDiscoveryController: AbortController | null = null;
+let sessionStatusClear: (() => void) | null = null;
 
-  pi.on("session_start", async () => {
+function abortSessionDiscovery(): void {
+  const controller = sessionDiscoveryController;
+  const clear = sessionStatusClear;
+  sessionDiscoveryController = null;
+  sessionStatusClear = null;
+  trackBackgroundDiscovery(null);
+  controller?.abort();
+  clear?.();
+}
+
+function sameModelIds(a: string[], b: string[]): boolean {
+  const idsA = new Set(a);
+  const idsB = new Set(b);
+  if (idsA.size !== idsB.size) return false;
+  for (const id of idsA) {
+    if (!idsB.has(id)) return false;
+  }
+  return true;
+}
+
+export default async function (pi: ExtensionAPI) {
+  // Register cached models with local disk reads only; never await network here.
+  await discoverModels(pi, { allowBackgroundRefresh: false, cacheOnly: true });
+
+  pi.on("session_start", async (_event, ctx) => {
+    const ui = ctx.ui;
+    const setStatus = (text: string | undefined) => {
+      try {
+        ui.setStatus("ollama-cloud", text);
+      } catch {
+        // A stale UI must not throw into detached work.
+      }
+    };
+    const notify = (message: string, type: "info" | "warning" | "error") => {
+      try {
+        ui.notify(message, type);
+      } catch {
+        // A stale UI must not throw into detached work.
+      }
+    };
+
+    abortSessionDiscovery();
+
     const cached = readCache({ ignoreTTL: true });
-    triggerModelsDevRefreshOnSessionStart(
-      cached?.models.map((entry) => entry.id) ?? [],
-    );
+    const previousIds = cached?.models.map((entry) => entry.id) ?? [];
+
+    triggerModelsDevRefreshOnSessionStart(previousIds);
+
+    if (isOffline() || readCache() !== null) return;
+
+    const controller = new AbortController();
+    sessionDiscoveryController = controller;
+    sessionStatusClear = () => setStatus(undefined);
+    trackBackgroundDiscovery(controller, sessionStatusClear);
+    setStatus("Refreshing Ollama Cloud models...");
+
+    void discoverModels(pi, {
+      allowBackgroundRefresh: true,
+      signal: controller.signal,
+    })
+      .then((result) => {
+        if (sessionDiscoveryController !== controller) return;
+        if (controller.signal.aborted) return;
+        setStatus(undefined);
+        if (result.error === DISCOVERY_ABORTED_ERROR) return;
+        if (result.staleFallback || result.error) {
+          if (previousIds.length > 0) {
+            notify("Ollama Cloud: refresh failed; using cached models", "warning");
+          } else {
+            notify("Ollama Cloud: model discovery failed", "error");
+          }
+        } else if (!sameModelIds(previousIds, result.modelIds)) {
+          notify(`Ollama Cloud: ${result.count} models available`, "info");
+        }
+      })
+      .catch(() => {
+        if (sessionDiscoveryController !== controller) return;
+        if (controller.signal.aborted) return;
+        setStatus(undefined);
+        if (previousIds.length > 0) {
+          notify("Ollama Cloud: refresh failed; using cached models", "warning");
+        } else {
+          notify("Ollama Cloud: model discovery failed", "error");
+        }
+      })
+      .finally(() => {
+        if (sessionDiscoveryController === controller) {
+          sessionDiscoveryController = null;
+          sessionStatusClear = null;
+          trackBackgroundDiscovery(null);
+        }
+      });
   });
 
   pi.on("session_shutdown", async () => {
+    abortSessionDiscovery();
     abortModelsDevRefresh();
     abortActiveMenuRefresh();
   });

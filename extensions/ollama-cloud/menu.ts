@@ -13,7 +13,7 @@ import {
   SettingsList,
   type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
-import { discoverModels, OLLAMA_BASE } from "./discovery.ts";
+import { discoverModels, OLLAMA_BASE, abortActiveBackgroundDiscovery } from "./discovery.ts";
 import { getCacheInfo, type ModelSource } from "./cache.ts";
 import { isOffline } from "./offline.ts";
 
@@ -173,6 +173,7 @@ function buildRefreshSubmenu(
         safeSetWorkingMessage("Refreshing Ollama Cloud models...");
 
         const mode = id === "modelsdev" ? "modelsdev" : "ollama";
+        abortActiveBackgroundDiscovery();
         const result = await discoverModels(pi, { force: true, mode, signal: controller.signal });
         if (closed || controller.signal.aborted) return;
 

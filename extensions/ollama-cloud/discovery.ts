@@ -152,6 +152,28 @@ export function registerProvider(pi: ExtensionAPI, models: ProviderModelConfig[]
   });
 }
 
+// --- Background discovery coordination ---
+
+let activeBackgroundDiscoveryController: AbortController | null = null;
+let activeBackgroundDiscoveryClear: (() => void) | null = null;
+
+export function trackBackgroundDiscovery(
+  controller: AbortController | null,
+  clear?: () => void,
+): void {
+  activeBackgroundDiscoveryController = controller;
+  activeBackgroundDiscoveryClear = controller ? (clear ?? null) : null;
+}
+
+export function abortActiveBackgroundDiscovery(): void {
+  const controller = activeBackgroundDiscoveryController;
+  const clear = activeBackgroundDiscoveryClear;
+  activeBackgroundDiscoveryController = null;
+  activeBackgroundDiscoveryClear = null;
+  controller?.abort();
+  clear?.();
+}
+
 // --- Discovery (shared by startup and refresh) ---
 
 export type DiscoveryMode = "ollama" | "modelsdev";
@@ -159,6 +181,10 @@ export type DiscoveryMode = "ollama" | "modelsdev";
 export interface DiscoverResult {
   count: number;
   sources: Record<ModelSource, number>;
+  /** Registered model IDs in registration order. Empty for aborted/error/no-model results. */
+  modelIds: string[];
+  /** True when a non-forced fetch failure fell back to the stale models.json cache, including an empty list. */
+  staleFallback?: boolean;
   error?: string;
 }
 
@@ -168,6 +194,7 @@ function abortedResult(): DiscoverResult {
   return {
     count: 0,
     sources: { ollama: 0, modelsdev: 0, inference: 0 },
+    modelIds: [],
     error: DISCOVERY_ABORTED_ERROR,
   };
 }
@@ -198,7 +225,7 @@ function registerFromCachedEntries(
 
   if (signal?.aborted) return abortedResult();
   registerProvider(pi, models);
-  return { count: models.length, sources };
+  return { count: models.length, sources, modelIds: models.map((model) => model.id) };
 }
 
 export async function discoverModels(
@@ -208,9 +235,10 @@ export async function discoverModels(
     mode?: DiscoveryMode;
     allowBackgroundRefresh?: boolean;
     signal?: AbortSignal;
+    cacheOnly?: boolean;
   } = {},
 ): Promise<DiscoverResult> {
-  const { force = false, mode = "ollama", allowBackgroundRefresh = true, signal } = options;
+  const { force = false, mode = "ollama", allowBackgroundRefresh = true, signal, cacheOnly = false } = options;
 
   if (signal?.aborted) return abortedResult();
 
@@ -229,13 +257,24 @@ export async function discoverModels(
       }
       if (signal?.aborted) return abortedResult();
       registerProvider(pi, models);
-      return { count: models.length, sources };
+      return { count: models.length, sources, modelIds: models.map((model) => model.id) };
     }
     return {
       count: 0,
       sources: { ollama: 0, modelsdev: 0, inference: 0 },
+      modelIds: [],
       error: "Offline mode: no cached models available",
     };
+  }
+
+  // CACHE-ONLY (extension factory): register cached models with no network calls
+  if (cacheOnly) {
+    const cached = readCache({ ignoreTTL: true });
+    if (!cached) {
+      return { count: 0, sources: { ollama: 0, modelsdev: 0, inference: 0 }, modelIds: [] };
+    }
+    const modelsDevData = await getModelsDevData({ allowBackgroundRefresh: false, allowNetwork: false });
+    return registerFromCachedEntries(pi, cached, modelsDevData, false, signal);
   }
 
   // MODE: models.dev only — bypass /api/show entirely
@@ -248,6 +287,7 @@ export async function discoverModels(
       return {
         count: 0,
         sources: { ollama: 0, modelsdev: 0, inference: 0 },
+        modelIds: [],
         error: !modelsDevData ? "models.dev refresh failed" : "models.dev data unavailable",
       };
     }
@@ -267,7 +307,7 @@ export async function discoverModels(
     if (signal?.aborted) return abortedResult();
     writeCache({ timestamp: Date.now(), models: entries });
     registerProvider(pi, models);
-    return { count: models.length, sources };
+    return { count: models.length, sources, modelIds: entries.map((entry) => entry.id) };
   }
 
   // MODE: ollama (default) — try /api/show first
@@ -289,12 +329,15 @@ export async function discoverModels(
       const stale = readCache({ ignoreTTL: true });
       if (stale) {
         const modelsDevData = await getModelsDevData({ allowBackgroundRefresh });
-        return registerFromCachedEntries(pi, stale, modelsDevData, allowBackgroundRefresh, signal);
+        if (signal?.aborted) return abortedResult();
+        const result = registerFromCachedEntries(pi, stale, modelsDevData, allowBackgroundRefresh, signal);
+        return result.error ? result : { ...result, staleFallback: true };
       }
     }
     return {
       count: 0,
       sources: { ollama: 0, modelsdev: 0, inference: 0 },
+      modelIds: [],
       error: err instanceof Error ? err.message : "Unknown error",
     };
   }
@@ -350,5 +393,5 @@ export async function discoverModels(
   writeCache({ timestamp: Date.now(), models: entries });
   registerProvider(pi, models);
 
-  return { count: models.length, sources };
+  return { count: models.length, sources, modelIds: entries.map((entry) => entry.id) };
 }
