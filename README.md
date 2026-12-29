@@ -12,6 +12,8 @@ Ollama Cloud provider extension for [pi](https://github.com/earendil-works/pi) c
 - **Dynamic model discovery** — fetches all available Ollama Cloud models at startup
 - **Interactive management** — `/ollama-cloud` menu for refresh, status, and cache inspection
 - **Persistent cache** — model details cached for 1 hour for instant subsequent startups
+- **Stale-cache startup fallback** — when the cache is expired and the model list request fails at startup, previously cached models still register
+- **Cancellable discovery** — a cancelled discovery never writes the cache or registers degraded models
 - **Capability detection** — reasoning (thinking) and vision support from `/api/show`
 - **Accurate context windows** — extracted from model metadata, not hardcoded
 - **Fallback chain** — when `/api/show` fails, resolves from models.dev or name inference
@@ -68,7 +70,7 @@ existing entries instead of overwriting the file:
 
 ### 3. Select a model
 
-Start pi and use `/model`, `Ctrl+P` (cycle), or `Ctrl+L` (open model selector) to select an Ollama Cloud model. All available models appear under the `ollama-cloud` provider.
+Start pi and use `/model`, `Ctrl+P` (cycle), or `Ctrl+L` (open model selector) to select an Ollama Cloud model. All available models appear under the `ollama-cloud` provider. UI lists such as `/login` and `/logout` show the display name `Ollama Cloud`; the provider ID, the `auth.json` key, and `/login ollama-cloud` matching stay `ollama-cloud`.
 
 ## Available Models
 
@@ -137,6 +139,13 @@ On first startup (or when cache expires):
 6. **Register provider** — all models registered with pi under the `ollama-cloud` provider, including per-model `thinkingLevelMap`
 7. **Write cache** — results cached to `~/.pi/agent/cache/ollama-cloud/models.json`
 
+When the cache is expired and `GET /v1/models` fails during a non-forced
+startup (network error, non-2xx status, or the 10-second timeout), the
+extension registers the models from the expired `models.json` instead of
+registering nothing. The cache file and its timestamp stay unchanged, so the
+next startup retries live discovery. Forced refreshes and startups with no
+cache file still report an error and register nothing.
+
 ### Fallback Chain
 
 If `/api/show` fails for a model (network issue, rate limit, new model not yet indexed), metadata is resolved through:
@@ -194,6 +203,8 @@ value for each selected level, including `"none"` for off.
 
 Each cache entry tracks its source: `ollama` (from `/api/show`), `modelsdev` (from models.dev), or `inference` (name-based).
 
+Read-only cache reads do not create the cache directory. A cache write creates it on demand.
+
 Stale models.dev cache is served immediately at startup without starting a
 background fetch. A background refresh starts when a pi session starts and is
 aborted when the session shuts down. A session that ends before the refresh
@@ -247,6 +258,10 @@ when both are set.
    Status and Refresh Models do not validate the API key because discovery
    requests send no Authorization header.
 5. Check pi's logs for error messages
+
+If `/v1/models` returns `401` or `403` and an expired `models.json` exists,
+startup serves the previous catalog from that cache instead of registering
+no models. Refresh the models after fixing the API key to update the cache.
 
 ### Cache not working
 

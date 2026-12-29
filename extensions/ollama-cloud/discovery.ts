@@ -13,7 +13,7 @@
 
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { OllamaShowResponse, CacheEntry, CacheData, ModelSource } from "./cache.ts";
+import type { OllamaShowResponse, CacheEntry, ModelSource } from "./cache.ts";
 import { readCache, writeCache } from "./cache.ts";
 import {
   getModelsDevData,
@@ -41,12 +41,13 @@ function extractContextLength(modelInfo: Record<string, unknown>): number {
   return 128_000;
 }
 
-async function fetchModelIds(): Promise<string[]> {
+async function fetchModelIds(signal?: AbortSignal): Promise<string[]> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const combinedSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   try {
     const res = await fetch(`${OLLAMA_BASE}/v1/models`, {
-      signal: controller.signal,
+      signal: combinedSignal,
     });
     if (!res.ok) throw new Error(`status ${res.status}`);
     const data = (await res.json()) as { data: Array<{ id: string }> };
@@ -56,15 +57,16 @@ async function fetchModelIds(): Promise<string[]> {
   }
 }
 
-async function fetchModelShow(modelId: string): Promise<OllamaShowResponse | null> {
+async function fetchModelShow(modelId: string, signal?: AbortSignal): Promise<OllamaShowResponse | null> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const combinedSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   try {
     const res = await fetch(`${OLLAMA_BASE}/api/show`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: modelId }),
-      signal: controller.signal,
+      signal: combinedSignal,
     });
     if (!res.ok) return null;
     return (await res.json()) as OllamaShowResponse;
@@ -97,7 +99,6 @@ function buildModelConfig(
   id: string,
   show: OllamaShowResponse | null,
   fallback: ResolvedModelData,
-  source: ModelSource,
 ): ProviderModelConfig {
   let contextWindow: number;
   let reasoning: boolean;
@@ -143,6 +144,7 @@ function buildModelConfig(
 
 export function registerProvider(pi: ExtensionAPI, models: ProviderModelConfig[]) {
   pi.registerProvider("ollama-cloud", {
+    name: "Ollama Cloud",
     baseUrl: `${OLLAMA_BASE}/v1`,
     apiKey: "$OLLAMA_CLOUD_API_KEY",
     api: "openai-completions",
@@ -160,11 +162,57 @@ export interface DiscoverResult {
   error?: string;
 }
 
+export const DISCOVERY_ABORTED_ERROR = "Discovery aborted";
+
+function abortedResult(): DiscoverResult {
+  return {
+    count: 0,
+    sources: { ollama: 0, modelsdev: 0, inference: 0 },
+    error: DISCOVERY_ABORTED_ERROR,
+  };
+}
+
+function registerFromCachedEntries(
+  pi: ExtensionAPI,
+  cache: { models: CacheEntry[] },
+  modelsDevData: Map<string, ModelsDevModelData>,
+  allowBackgroundRefresh: boolean,
+  signal?: AbortSignal,
+): DiscoverResult {
+  if (signal?.aborted) return abortedResult();
+  if (allowBackgroundRefresh) {
+    maybeRefreshModelsDevForMissingModels(
+      cache.models.map((entry) => entry.id),
+      modelsDevData,
+    );
+  }
+
+  const models: ProviderModelConfig[] = [];
+  const sources: Record<ModelSource, number> = { ollama: 0, modelsdev: 0, inference: 0 };
+  for (const entry of cache.models) {
+    const { data: fallback, source } = resolveFallback(entry.id, modelsDevData);
+    const actualSource = entry.show ? "ollama" : source;
+    models.push(buildModelConfig(entry.id, entry.show, fallback));
+    sources[actualSource]++;
+  }
+
+  if (signal?.aborted) return abortedResult();
+  registerProvider(pi, models);
+  return { count: models.length, sources };
+}
+
 export async function discoverModels(
   pi: ExtensionAPI,
-  options: { force?: boolean; mode?: DiscoveryMode; allowBackgroundRefresh?: boolean } = {},
+  options: {
+    force?: boolean;
+    mode?: DiscoveryMode;
+    allowBackgroundRefresh?: boolean;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<DiscoverResult> {
-  const { force = false, mode = "ollama", allowBackgroundRefresh = true } = options;
+  const { force = false, mode = "ollama", allowBackgroundRefresh = true, signal } = options;
+
+  if (signal?.aborted) return abortedResult();
 
   // OFFLINE MODE: use only cached data, no network calls
   if (isOffline()) {
@@ -176,9 +224,10 @@ export async function discoverModels(
       for (const entry of cached.models) {
         const { data: fallback, source } = resolveFallback(entry.id, modelsDevData);
         const actualSource = entry.show ? "ollama" : (entry.source !== "ollama" ? entry.source : source);
-        models.push(buildModelConfig(entry.id, entry.show, fallback, actualSource));
+        models.push(buildModelConfig(entry.id, entry.show, fallback));
         sources[actualSource]++;
       }
+      if (signal?.aborted) return abortedResult();
       registerProvider(pi, models);
       return { count: models.length, sources };
     }
@@ -194,6 +243,7 @@ export async function discoverModels(
     const modelsDevData = force
       ? await forceRefreshModelsDevData()
       : await getModelsDevData({ allowBackgroundRefresh });
+    if (signal?.aborted) return abortedResult();
     if (!modelsDevData || modelsDevData.size === 0) {
       return {
         count: 0,
@@ -206,14 +256,15 @@ export async function discoverModels(
     const models: ProviderModelConfig[] = [];
     const sources: Record<ModelSource, number> = { ollama: 0, modelsdev: 0, inference: 0 };
 
-    for (const [id, data] of modelsDevData) {
+    for (const id of modelsDevData.keys()) {
       const resolved = resolveFromModelsDev(id, modelsDevData)!;
-      const config = buildModelConfig(id, null, resolved, "modelsdev");
+      const config = buildModelConfig(id, null, resolved);
       entries.push({ id, show: null, source: "modelsdev" });
       models.push(config);
       sources.modelsdev++;
     }
 
+    if (signal?.aborted) return abortedResult();
     writeCache({ timestamp: Date.now(), models: entries });
     registerProvider(pi, models);
     return { count: models.length, sources };
@@ -224,31 +275,23 @@ export async function discoverModels(
   // Try cache first (unless forced)
   const cached = !force ? readCache() : null;
   if (cached) {
-    const modelsDevData = await getModelsDevData({ allowBackgroundRefresh }); // always fetch for reasoning_options
-    if (allowBackgroundRefresh) {
-      maybeRefreshModelsDevForMissingModels(
-        cached.models.map((entry) => entry.id),
-        modelsDevData,
-      );
-    }
-
-    const models: ProviderModelConfig[] = [];
-    const sources: Record<ModelSource, number> = { ollama: 0, modelsdev: 0, inference: 0 };
-    for (const entry of cached.models) {
-      const { data: fallback, source } = await resolveFallback(entry.id, modelsDevData);
-      const actualSource = entry.show ? "ollama" : source;
-      models.push(buildModelConfig(entry.id, entry.show, fallback, actualSource));
-      sources[actualSource]++;
-    }
-    registerProvider(pi, models);
-    return { count: models.length, sources };
+    const modelsDevData = await getModelsDevData({ allowBackgroundRefresh }); // load models.dev metadata for fallback fields
+    return registerFromCachedEntries(pi, cached, modelsDevData, allowBackgroundRefresh, signal);
   }
 
   // Fetch fresh
   let modelIds: string[];
   try {
-    modelIds = await fetchModelIds();
+    modelIds = await fetchModelIds(signal);
   } catch (err) {
+    if (signal?.aborted) return abortedResult();
+    if (!force) {
+      const stale = readCache({ ignoreTTL: true });
+      if (stale) {
+        const modelsDevData = await getModelsDevData({ allowBackgroundRefresh });
+        return registerFromCachedEntries(pi, stale, modelsDevData, allowBackgroundRefresh, signal);
+      }
+    }
     return {
       count: 0,
       sources: { ollama: 0, modelsdev: 0, inference: 0 },
@@ -256,30 +299,30 @@ export async function discoverModels(
     };
   }
 
+  if (signal?.aborted) return abortedResult();
+
   // Step 1: Try /api/show for ALL models
-  const results = await Promise.allSettled(
-    modelIds.map(async (id) => {
-      const show = await fetchModelShow(id);
-      return { id, show };
-    }),
+  const fetched = await Promise.all(
+    modelIds.map(async (id) => ({ id, show: await fetchModelShow(id, signal) })),
   );
+
+  if (signal?.aborted) return abortedResult();
 
   // Step 2: Separate successes from failures
   const successes: Array<{ id: string; show: OllamaShowResponse }> = [];
   const failedIds: string[] = [];
 
-  for (const result of results) {
-    if (result.status === "fulfilled" && result.value.show) {
-      successes.push({ id: result.value.id, show: result.value.show });
-    } else if (result.status === "fulfilled") {
-      failedIds.push(result.value.id);
+  for (const item of fetched) {
+    if (item.show) {
+      successes.push({ id: item.id, show: item.show });
     } else {
-      failedIds.push("unknown");
+      failedIds.push(item.id);
     }
   }
 
   // Step 3: Always fetch models.dev for reasoning_options (not just on failure)
   const modelsDevData = await getModelsDevData({ allowBackgroundRefresh });
+  if (signal?.aborted) return abortedResult();
   if (allowBackgroundRefresh) {
     maybeRefreshModelsDevForMissingModels(modelIds, modelsDevData);
   }
@@ -290,19 +333,20 @@ export async function discoverModels(
   const sources: Record<ModelSource, number> = { ollama: 0, modelsdev: 0, inference: 0 };
 
   for (const { id, show } of successes) {
-    const { data: fallback } = await resolveFallback(id, modelsDevData);
+    const { data: fallback } = resolveFallback(id, modelsDevData);
     entries.push({ id, show, source: "ollama" });
-    models.push(buildModelConfig(id, show, fallback, "ollama"));
+    models.push(buildModelConfig(id, show, fallback));
     sources.ollama++;
   }
 
   for (const id of failedIds) {
-    const { data: fallback, source } = await resolveFallback(id, modelsDevData);
+    const { data: fallback, source } = resolveFallback(id, modelsDevData);
     entries.push({ id, show: null, source });
-    models.push(buildModelConfig(id, null, fallback, source));
+    models.push(buildModelConfig(id, null, fallback));
     sources[source]++;
   }
 
+  if (signal?.aborted) return abortedResult();
   writeCache({ timestamp: Date.now(), models: entries });
   registerProvider(pi, models);
 

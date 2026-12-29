@@ -55,9 +55,7 @@ interface ModelsDevCacheData {
 }
 
 function getModelsDevCacheFile(): string {
-  const dir = join(getAgentDir(), "cache", "ollama-cloud");
-  mkdirSync(dir, { recursive: true });
-  return join(dir, "models-dev.json");
+  return join(getAgentDir(), "cache", "ollama-cloud", "models-dev.json");
 }
 
 function readModelsDevCache(options?: { ignoreTTL?: boolean }): ModelsDevCacheData | null {
