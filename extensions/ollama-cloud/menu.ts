@@ -5,7 +5,7 @@
  */
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { getSettingsListTheme, Theme } from "@earendil-works/pi-coding-agent";
+import { getSettingsListTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import {
   Container,
   type Component,
@@ -13,20 +13,32 @@ import {
   SettingsList,
   type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
-import { discoverModels, registerProvider, OLLAMA_BASE } from "./discovery.ts";
+import { discoverModels, OLLAMA_BASE } from "./discovery.ts";
 import { getCacheInfo, type ModelSource } from "./cache.ts";
 import { isOffline } from "./offline.ts";
+
+let activeRefreshController: AbortController | null = null;
+let activeRefreshClearWorking: (() => void) | null = null;
+
+export function abortActiveMenuRefresh(): void {
+  const controller = activeRefreshController;
+  const clearWorking = activeRefreshClearWorking;
+  activeRefreshController = null;
+  activeRefreshClearWorking = null;
+  controller?.abort();
+  clearWorking?.();
+}
 
 // --- Status submenu ---
 
 function buildStatusSubmenu(
   settingsTheme: ReturnType<typeof getSettingsListTheme>,
-  modelCount: number,
-  sources: Record<ModelSource, number>,
   done: () => void,
 ): Component {
   const offline = isOffline();
   const cacheInfo = getCacheInfo();
+  const modelCount = cacheInfo.modelCount;
+  const sources = cacheInfo.sources;
 
   const sourceLabels: Record<ModelSource, string> = {
     ollama: "Ollama API",
@@ -100,12 +112,11 @@ function buildStatusSubmenu(
 
 function buildRefreshSubmenu(
   pi: ExtensionAPI,
-  tuiTheme: Theme,
   settingsTheme: ReturnType<typeof getSettingsListTheme>,
   notify: ExtensionCommandContext["ui"]["notify"],
   setWorkingMessage: ExtensionCommandContext["ui"]["setWorkingMessage"],
   subDone: () => void,
-  onRebuild: (comp: Component) => void,
+  onRefreshSettled: () => void,
 ): Component {
   const items: SettingItem[] = [
     {
@@ -113,7 +124,7 @@ function buildRefreshSubmenu(
       label: "From Ollama API",
       currentValue: "→",
       values: ["→"],
-      description: "Fetch /api/show for all models, fallback to models.dev if needed",
+      description: "Fetch /v1/models and /api/show for all models",
     },
     {
       id: "modelsdev",
@@ -124,43 +135,94 @@ function buildRefreshSubmenu(
     },
   ];
 
+  let closed = false;
+
+  const safeNotify = (message: string, type: "info" | "warning" | "error") => {
+    try { notify(message, type); } catch { /* ignore UI notify failures */ }
+  };
+  const safeSetWorkingMessage = (message?: string) => {
+    try { setWorkingMessage(message); } catch { /* ignore UI working-message failures */ }
+  };
+  const clearOwnWorkingMessage = () => safeSetWorkingMessage();
+
+  const handleCancel = () => {
+    closed = true;
+    abortActiveMenuRefresh();
+    subDone();
+  };
+
   return new SettingsList(
     items,
     4,
     settingsTheme,
     async (id) => {
-      // Offline guard — should not be reachable, but handle defensively
-      if (isOffline()) {
-        notify("Cannot refresh: offline mode", "error");
+      let controller: AbortController | null = null;
+      try {
+        if (isOffline()) {
+          safeNotify("Cannot refresh: offline mode", "error");
+          return;
+        }
+        if (activeRefreshController !== null) {
+          safeNotify("Refresh already in progress", "info");
+          return;
+        }
+
+        controller = new AbortController();
+        activeRefreshController = controller;
+        activeRefreshClearWorking = clearOwnWorkingMessage;
+        safeSetWorkingMessage("Refreshing Ollama Cloud models...");
+
+        const mode = id === "modelsdev" ? "modelsdev" : "ollama";
+        const result = await discoverModels(pi, { force: true, mode, signal: controller.signal });
+        if (closed || controller.signal.aborted) return;
+
         subDone();
-        onRebuild(
-          buildMainMenu(pi, tuiTheme, settingsTheme, notify, setWorkingMessage, () => {}, onRebuild),
-        );
-        return;
-      }
-      setWorkingMessage("Refreshing Ollama Cloud models...");
-      const mode = id === "modelsdev" ? "modelsdev" : "ollama";
-      const result = await discoverModels(pi, { force: true, mode });
-      setWorkingMessage();
-      subDone();
-      onRebuild(
-        buildMainMenu(pi, tuiTheme, settingsTheme, notify, setWorkingMessage, () => {}, onRebuild),
-      );
-      if (result.error) {
-        notify(`Refresh failed: ${result.error}`, "error");
-      } else {
-        const sourceSummary = Object.entries(result.sources)
-          .filter(([, count]) => count > 0)
-          .map(([key, count]) => `${count} ${key}`)
-          .join(", ");
-        notify(`Registered ${result.count} models (${sourceSummary})`, "info");
+        onRefreshSettled();
+        if (result.error) {
+          safeNotify(`Refresh failed: ${result.error}`, "error");
+        } else {
+          const sourceSummary = Object.entries(result.sources)
+            .filter(([, count]) => count > 0)
+            .map(([key, count]) => `${count} ${key}`)
+            .join(", ");
+          safeNotify(`Registered ${result.count} models (${sourceSummary})`, "info");
+        }
+      } catch (err) {
+        if (controller && !closed && !controller.signal.aborted) {
+          subDone();
+          onRefreshSettled();
+          safeNotify(`Refresh failed: ${err instanceof Error ? err.message : "Unknown error"}`, "error");
+        }
+      } finally {
+        if (controller && activeRefreshController === controller) {
+          activeRefreshController = null;
+          activeRefreshClearWorking = null;
+          safeSetWorkingMessage();
+        }
       }
     },
-    subDone,
+    handleCancel,
   );
 }
 
 // --- Main menu ---
+
+function buildCacheInfoFields(
+  offline: boolean,
+): Pick<SettingItem, "currentValue" | "values" | "description"> {
+  const cacheInfo = getCacheInfo();
+  return {
+    currentValue: cacheInfo.exists ? `${cacheInfo.age} ago` : (offline ? "Not cached" : "Empty"),
+    values: [cacheInfo.exists ? "hit" : "miss"],
+    description: offline
+      ? (cacheInfo.exists
+          ? "Offline mode — using cached data regardless of TTL"
+          : "Offline mode — no cached data available; models may not load")
+      : (cacheInfo.exists
+          ? `${cacheInfo.modelCount} models cached, ${cacheInfo.size}`
+          : "No cache — will fetch fresh on next discovery"),
+  };
+}
 
 export function buildMainMenu(
   pi: ExtensionAPI,
@@ -169,12 +231,8 @@ export function buildMainMenu(
   notify: ExtensionCommandContext["ui"]["notify"],
   setWorkingMessage: ExtensionCommandContext["ui"]["setWorkingMessage"],
   done: () => void,
-  onRebuild: (comp: Component) => void,
 ): Component {
   const offline = isOffline();
-  const cacheInfo = getCacheInfo();
-  const modelCount = cacheInfo.modelCount;
-  const sources = cacheInfo.sources;
 
   const refreshItem: SettingItem = offline
     ? {
@@ -190,12 +248,14 @@ export function buildMainMenu(
         currentValue: "submenu",
         description: "Update model list from Ollama API or models.dev",
         submenu: (_currentValue, subDone) =>
-          buildRefreshSubmenu(pi, tuiTheme, settingsTheme, notify, setWorkingMessage, subDone, (next) => {
-            onRebuild(
-              buildMainMenu(pi, tuiTheme, settingsTheme, notify, setWorkingMessage, done, onRebuild),
-            );
-          }),
+          buildRefreshSubmenu(pi, settingsTheme, notify, setWorkingMessage, subDone, onRefreshSettled),
       };
+
+  const cacheItem: SettingItem = {
+    id: "cache_info",
+    label: "Cache Info",
+    ...buildCacheInfoFields(offline),
+  };
 
   const items: SettingItem[] = [
     refreshItem,
@@ -205,26 +265,9 @@ export function buildMainMenu(
       currentValue: "submenu",
       description: "View connection info, source breakdown, and cache status",
       submenu: (_currentValue, subDone) =>
-        buildStatusSubmenu(settingsTheme, modelCount, sources, () => {
-          subDone();
-          onRebuild(
-            buildMainMenu(pi, tuiTheme, settingsTheme, notify, setWorkingMessage, done, onRebuild),
-          );
-        }),
+        buildStatusSubmenu(settingsTheme, subDone),
     },
-    {
-      id: "cache_info",
-      label: "Cache Info",
-      currentValue: cacheInfo.exists ? `${cacheInfo.age} ago` : (offline ? "Not cached" : "Empty"),
-      values: [cacheInfo.exists ? "hit" : "miss"],
-      description: offline
-        ? (cacheInfo.exists
-            ? `Offline mode — using cached data regardless of TTL`
-            : `Offline mode — no cached data available; models may not load`)
-        : (cacheInfo.exists
-            ? `${cacheInfo.modelCount} models cached, ${cacheInfo.size}`
-            : "No cache — will fetch fresh on next discovery"),
-    },
+    cacheItem,
   ];
 
   const container = new Container();
@@ -238,20 +281,23 @@ export function buildMainMenu(
     })(),
   );
 
-  let currentList: SettingsList;
-
-  function buildList(): SettingsList {
-    return new SettingsList(
-      items,
-      Math.min(items.length + 2, 8),
-      settingsTheme,
-      () => {},
-      done,
-    );
-  }
-
-  currentList = buildList();
+  const currentList = new SettingsList(
+    items,
+    Math.min(items.length + 2, 8),
+    settingsTheme,
+    () => {},
+    done,
+  );
   container.addChild(currentList);
+
+  function onRefreshSettled(): void {
+    const fresh = buildCacheInfoFields(isOffline());
+    cacheItem.currentValue = fresh.currentValue ?? cacheItem.currentValue;
+    cacheItem.values = fresh.values;
+    cacheItem.description = fresh.description;
+    currentList.updateValue("cache_info", cacheItem.currentValue);
+    container.invalidate();
+  }
 
   return {
     capturesViewportInput: currentList.capturesViewportInput,
