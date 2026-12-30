@@ -58,9 +58,17 @@ export function readCache(options?: { ignoreTTL?: boolean }): CacheData | null {
     const file = getCacheFile();
     if (!existsSync(file)) return null;
     const raw = readFileSync(file, "utf-8");
-    const data = JSON.parse(raw) as CacheData;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const data = parsed as Record<string, unknown>;
+    if (typeof data.timestamp !== "number" || !Number.isFinite(data.timestamp)) return null;
+    if (!Array.isArray(data.models)) return null;
+    for (const entry of data.models) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+      if (typeof (entry as Record<string, unknown>).id !== "string") return null;
+    }
     if (!options?.ignoreTTL && Date.now() - data.timestamp > CACHE_TTL_MS) return null;
-    return data;
+    return data as unknown as CacheData;
   } catch {
     return null;
   }
