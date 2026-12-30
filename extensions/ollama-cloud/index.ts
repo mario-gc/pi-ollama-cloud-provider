@@ -12,18 +12,23 @@ import type { TuiMouseEvent } from "@earendil-works/pi-tui";
 import {
   discoverModels,
   DISCOVERY_ABORTED_ERROR,
+  refreshRegisteredModelsFromCache,
+  resetLastRegisteredModels,
   trackBackgroundDiscovery,
+  whenDiscoveryIdle,
 } from "./discovery.ts";
 import { readCache } from "./cache.ts";
 import { isOffline } from "./offline.ts";
 import {
   abortModelsDevRefresh,
+  onModelsDevBackgroundRefresh,
   triggerModelsDevRefreshOnSessionStart,
 } from "./fallback.ts";
 import { buildMainMenu, abortActiveMenuRefresh } from "./menu.ts";
 
 let sessionDiscoveryController: AbortController | null = null;
 let sessionStatusClear: (() => void) | null = null;
+let sessionModelsDevUnsubscribe: (() => void) | null = null;
 
 function abortSessionDiscovery(): void {
   const controller = sessionDiscoveryController;
@@ -46,6 +51,7 @@ function sameModelIds(a: string[], b: string[]): boolean {
 }
 
 export default async function (pi: ExtensionAPI) {
+  resetLastRegisteredModels();
   // Register cached models with local disk reads only; never await network here.
   await discoverModels(pi, { allowBackgroundRefresh: false, cacheOnly: true });
 
@@ -67,9 +73,31 @@ export default async function (pi: ExtensionAPI) {
     };
 
     abortSessionDiscovery();
+    sessionModelsDevUnsubscribe?.();
+    sessionModelsDevUnsubscribe = null;
 
     const cached = readCache({ ignoreTTL: true });
     const previousIds = cached?.models.map((entry) => entry.id) ?? [];
+
+    let active = true;
+    const reRegisterController = new AbortController();
+    const unsubscribe = onModelsDevBackgroundRefresh(() => {
+      void (async () => {
+        try {
+          await whenDiscoveryIdle();
+          if (!active || reRegisterController.signal.aborted || isOffline()) return;
+          if (!readCache({ ignoreTTL: true })) return;
+          await refreshRegisteredModelsFromCache(pi, { signal: reRegisterController.signal });
+        } catch {
+          // Registration errors and stale runtime calls must not escape as unhandled rejections.
+        }
+      })();
+    });
+    sessionModelsDevUnsubscribe = () => {
+      active = false;
+      reRegisterController.abort();
+      unsubscribe();
+    };
 
     triggerModelsDevRefreshOnSessionStart(previousIds);
 
@@ -120,6 +148,8 @@ export default async function (pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async () => {
+    sessionModelsDevUnsubscribe?.();
+    sessionModelsDevUnsubscribe = null;
     abortSessionDiscovery();
     abortModelsDevRefresh();
     abortActiveMenuRefresh();

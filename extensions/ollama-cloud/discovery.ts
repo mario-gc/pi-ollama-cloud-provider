@@ -11,6 +11,7 @@
  *   "modelsdev" — bypass /api/show, use models.dev data directly
  */
 
+import { isDeepStrictEqual } from "node:util";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { OllamaShowResponse, CacheEntry, ModelSource } from "./cache.ts";
@@ -142,6 +143,27 @@ function buildModelConfig(
   };
 }
 
+// --- Registration tracking / discovery idle state ---
+
+let lastRegisteredModels: ProviderModelConfig[] | null = null;
+let activeDiscoveryCount = 0;
+const discoveryIdleResolvers: Array<() => void> = [];
+
+export function isDiscoveryInFlight(): boolean {
+  return activeDiscoveryCount > 0;
+}
+
+export function whenDiscoveryIdle(): Promise<void> {
+  if (activeDiscoveryCount === 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    discoveryIdleResolvers.push(resolve);
+  });
+}
+
+export function resetLastRegisteredModels(): void {
+  lastRegisteredModels = null;
+}
+
 export function registerProvider(pi: ExtensionAPI, models: ProviderModelConfig[]) {
   pi.registerProvider("ollama-cloud", {
     name: "Ollama Cloud",
@@ -150,6 +172,7 @@ export function registerProvider(pi: ExtensionAPI, models: ProviderModelConfig[]
     api: "openai-completions",
     models,
   });
+  lastRegisteredModels = models;
 }
 
 // --- Background discovery coordination ---
@@ -199,6 +222,21 @@ function abortedResult(): DiscoverResult {
   };
 }
 
+function buildModelsFromCachedEntries(
+  cache: { models: CacheEntry[] },
+  modelsDevData: Map<string, ModelsDevModelData>,
+): { models: ProviderModelConfig[]; sources: Record<ModelSource, number> } {
+  const models: ProviderModelConfig[] = [];
+  const sources: Record<ModelSource, number> = { ollama: 0, modelsdev: 0, inference: 0 };
+  for (const entry of cache.models) {
+    const { data: fallback, source } = resolveFallback(entry.id, modelsDevData);
+    const actualSource = entry.show ? "ollama" : source;
+    models.push(buildModelConfig(entry.id, entry.show, fallback));
+    sources[actualSource]++;
+  }
+  return { models, sources };
+}
+
 function registerFromCachedEntries(
   pi: ExtensionAPI,
   cache: { models: CacheEntry[] },
@@ -214,29 +252,46 @@ function registerFromCachedEntries(
     );
   }
 
-  const models: ProviderModelConfig[] = [];
-  const sources: Record<ModelSource, number> = { ollama: 0, modelsdev: 0, inference: 0 };
-  for (const entry of cache.models) {
-    const { data: fallback, source } = resolveFallback(entry.id, modelsDevData);
-    const actualSource = entry.show ? "ollama" : source;
-    models.push(buildModelConfig(entry.id, entry.show, fallback));
-    sources[actualSource]++;
-  }
+  const { models, sources } = buildModelsFromCachedEntries(cache, modelsDevData);
 
   if (signal?.aborted) return abortedResult();
   registerProvider(pi, models);
   return { count: models.length, sources, modelIds: models.map((model) => model.id) };
 }
 
-export async function discoverModels(
+export async function refreshRegisteredModelsFromCache(
   pi: ExtensionAPI,
-  options: {
-    force?: boolean;
-    mode?: DiscoveryMode;
-    allowBackgroundRefresh?: boolean;
-    signal?: AbortSignal;
-    cacheOnly?: boolean;
-  } = {},
+  options: { signal?: AbortSignal } = {},
+): Promise<boolean> {
+  const { signal } = options;
+  if (signal?.aborted) return false;
+  const cached = readCache({ ignoreTTL: true });
+  if (!cached || !Array.isArray(cached.models)) return false;
+  const modelsDevData = await getModelsDevData({
+    allowBackgroundRefresh: false,
+    allowNetwork: false,
+  });
+  if (signal?.aborted) return false;
+  const latest = readCache({ ignoreTTL: true });
+  if (!latest || !Array.isArray(latest.models)) return false;
+  const { models } = buildModelsFromCachedEntries(latest, modelsDevData);
+  if (isDeepStrictEqual(models, lastRegisteredModels)) return false;
+  if (signal?.aborted || isDiscoveryInFlight()) return false;
+  registerProvider(pi, models);
+  return true;
+}
+
+type DiscoverOptions = {
+  force?: boolean;
+  mode?: DiscoveryMode;
+  allowBackgroundRefresh?: boolean;
+  signal?: AbortSignal;
+  cacheOnly?: boolean;
+};
+
+async function runDiscoverModels(
+  pi: ExtensionAPI,
+  options: DiscoverOptions = {},
 ): Promise<DiscoverResult> {
   const { force = false, mode = "ollama", allowBackgroundRefresh = true, signal, cacheOnly = false } = options;
 
@@ -394,4 +449,19 @@ export async function discoverModels(
   registerProvider(pi, models);
 
   return { count: models.length, sources, modelIds: entries.map((entry) => entry.id) };
+}
+
+export async function discoverModels(
+  pi: ExtensionAPI,
+  options: DiscoverOptions = {},
+): Promise<DiscoverResult> {
+  activeDiscoveryCount++;
+  try {
+    return await runDiscoverModels(pi, options);
+  } finally {
+    activeDiscoveryCount--;
+    if (activeDiscoveryCount === 0) {
+      for (const resolve of discoveryIdleResolvers.splice(0)) resolve();
+    }
+  }
 }

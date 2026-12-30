@@ -103,6 +103,37 @@ let lastRefreshAttemptAt: number | null = null;
 let refreshPromise: Promise<Map<string, ModelsDevModelData> | null> | null = null;
 let refreshController: AbortController | null = null;
 
+// --- Background refresh listeners ---
+
+export type ModelsDevBackgroundRefreshListener = (
+  data: Map<string, ModelsDevModelData>,
+) => void | Promise<void>;
+
+const backgroundRefreshListeners = new Set<ModelsDevBackgroundRefreshListener>();
+
+export function onModelsDevBackgroundRefresh(
+  listener: ModelsDevBackgroundRefreshListener,
+): () => void {
+  backgroundRefreshListeners.add(listener);
+  return () => {
+    backgroundRefreshListeners.delete(listener);
+  };
+}
+
+function notifyBackgroundRefreshListeners(
+  data: Map<string, ModelsDevModelData>,
+): void {
+  for (const listener of [...backgroundRefreshListeners]) {
+    try {
+      void Promise.resolve(listener(data)).catch(() => {
+        // A listener failure must not reject the shared refresh promise.
+      });
+    } catch {
+      // A sync listener failure must not reject the shared refresh promise.
+    }
+  }
+}
+
 function parseModelsDevPayload(data: unknown): Record<string, ModelsDevModelData> | null {
   if (!data || typeof data !== "object" || Array.isArray(data)) return null;
   const ollamaCloud = (data as Record<string, unknown>)["ollama-cloud"];
@@ -130,6 +161,7 @@ async function fetchAndStoreModelsDev(
     if (!res.ok) return null;
     const models = parseModelsDevPayload(await res.json());
     if (!models) return null;
+    if (combinedSignal.aborted) return null;
     const timestamp = writeModelsDevCache(models);
     modelsDevCache = new Map(Object.entries(models));
     modelsDevCacheTimestamp = timestamp;
@@ -141,17 +173,26 @@ async function fetchAndStoreModelsDev(
   }
 }
 
-function refreshModelsDevCache(): Promise<Map<string, ModelsDevModelData> | null> {
+function refreshModelsDevCache(
+  background: boolean,
+): Promise<Map<string, ModelsDevModelData> | null> {
   if (isOffline()) return Promise.resolve(null);
   if (refreshPromise) return refreshPromise;
   lastRefreshAttemptAt = Date.now();
   const controller = new AbortController();
   refreshController = controller;
   let request!: Promise<Map<string, ModelsDevModelData> | null>;
-  request = fetchAndStoreModelsDev(controller.signal).finally(() => {
-    if (refreshPromise === request) refreshPromise = null;
-    if (refreshController === controller) refreshController = null;
-  });
+  request = fetchAndStoreModelsDev(controller.signal)
+    .then((data) => {
+      if (data && background && !controller.signal.aborted) {
+        notifyBackgroundRefreshListeners(data);
+      }
+      return data;
+    })
+    .finally(() => {
+      if (refreshPromise === request) refreshPromise = null;
+      if (refreshController === controller) refreshController = null;
+    });
   refreshPromise = request;
   return request;
 }
@@ -163,7 +204,7 @@ export function abortModelsDevRefresh(): void {
 }
 
 export async function forceRefreshModelsDevData(): Promise<Map<string, ModelsDevModelData> | null> {
-  return refreshModelsDevCache();
+  return refreshModelsDevCache(false);
 }
 
 export function maybeRefreshModelsDevForMissingModels(
@@ -178,7 +219,7 @@ export function maybeRefreshModelsDevForMissingModels(
     Date.now() - lastRefreshAttemptAt < MODELS_DEV_MISS_REFRESH_MS
   ) return;
   if (modelIds.every((id) => data.has(id))) return;
-  void refreshModelsDevCache();
+  void refreshModelsDevCache(true);
 }
 
 export async function getModelsDevData(
@@ -212,7 +253,7 @@ export async function getModelsDevData(
     modelsDevCache = stale.models;
     modelsDevCacheTimestamp = stale.timestamp;
     if (allowBackgroundRefresh && allowNetwork) {
-      void refreshModelsDevCache();
+      void refreshModelsDevCache(true);
     }
     return stale.models;
   }
@@ -223,7 +264,7 @@ export async function getModelsDevData(
   }
 
   // No cache at all (first run) — the foreground caller must fetch synchronously.
-  const refreshed = await refreshModelsDevCache();
+  const refreshed = await refreshModelsDevCache(false);
   return refreshed ?? new Map();
 }
 
@@ -242,7 +283,7 @@ export function triggerModelsDevRefreshOnSessionStart(modelIds: string[]): void 
       ) {
         return;
       }
-      void refreshModelsDevCache();
+      void refreshModelsDevCache(true);
       return;
     }
     modelsDevCache = disk.models;
@@ -252,7 +293,7 @@ export function triggerModelsDevRefreshOnSessionStart(modelIds: string[]): void 
   }
 
   if (Date.now() - timestamp > MODELS_DEV_TTL_MS) {
-    void refreshModelsDevCache();
+    void refreshModelsDevCache(true);
     return;
   }
 
