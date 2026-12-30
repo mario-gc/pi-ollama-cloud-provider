@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- 
+
+### Changed
+- 
+
+### Fixed
+- 
+
+## [0.9.0] - 2026-12-30
+
+### Added
 - MIT LICENSE file added at the repository root.
 
 ### Changed
