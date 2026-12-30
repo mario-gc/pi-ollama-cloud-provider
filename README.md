@@ -9,10 +9,13 @@ Ollama Cloud provider extension for [pi](https://github.com/earendil-works/pi) c
 
 ## Features
 
-- **Dynamic model discovery** — fetches all available Ollama Cloud models at startup
+- **Non-blocking startup** — cached models register immediately from disk; when online, missing or expired caches refresh in the background after a session starts
+- **Dynamic model discovery** — when online, fetches the Ollama Cloud model list and per-model metadata with `/v1/models` and `/api/show`
 - **Interactive management** — `/ollama-cloud` menu for refresh, status, and cache inspection
 - **Persistent cache** — model details cached for 1 hour for instant subsequent startups
-- **Stale-cache startup fallback** — when the cache is expired and the model list request fails at startup, previously cached models still register
+- **Stale-cache startup fallback** — when an online session background refresh fails on an expired cache, previously cached models stay registered and a warning notification appears
+- **Background metadata refresh** — when online, a successful background models.dev refresh re-registers cached models when metadata changes
+- **Startup feedback** — footer status while an online session refresh runs, plus outcome notifications for changed models or failures
 - **Cancellable discovery** — a cancelled discovery never writes the cache or registers degraded models
 - **Capability detection** — reasoning (thinking) and vision support from `/api/show`
 - **Accurate context windows** — extracted from model metadata, not hardcoded
@@ -70,13 +73,13 @@ existing entries instead of overwriting the file:
 
 ### 3. Select a model
 
-Start pi and use `/model`, `Ctrl+P` (cycle), or `Ctrl+L` (open model selector) to select an Ollama Cloud model. All available models appear under the `ollama-cloud` provider. UI lists such as `/login` and `/logout` show the display name `Ollama Cloud`; the provider ID, the `auth.json` key, and `/login ollama-cloud` matching stay `ollama-cloud`.
+Start pi and use `/model`, `Ctrl+P` (cycle), or `Ctrl+L` (open model selector) to select an Ollama Cloud model. Cached or discovered models appear under the `ollama-cloud` provider; on a first run with no cache, wait for background discovery in an online interactive session or use `/ollama-cloud` → **Refresh Models**. Reopen an already-open `/model` picker after background discovery or metadata re-registration, or close it and use `Ctrl+P` from the editor. UI lists such as `/login` and `/logout` show the display name `Ollama Cloud`; the provider ID, the `auth.json` key, and `/login ollama-cloud` matching stay `ollama-cloud`.
 
 ## Available Models
 
-Models are fetched dynamically from the Ollama Cloud API at startup. All available models are registered with accurate context windows and capability detection (reasoning, vision).
+Models are discovered dynamically from the Ollama Cloud API and cached for 1 hour. Cached models register immediately at startup; when online, missing or expired caches refresh in the background after a session starts. Registered models include accurate context windows and capability detection (reasoning, vision).
 
-Run `pi --list-models | grep ollama-cloud` to see the full list.
+Run `pi --list-models | grep ollama-cloud` to see cached models when credentials are configured and cached models exist. On a first run with no cache it shows none and never starts background discovery; start an online interactive session or use `/ollama-cloud` → **Refresh Models**.
 
 The catalog includes models from various families: GLM, Qwen, DeepSeek, Kimi, GPT OSS, MiniMax, Gemma, Mistral, Nemotron, Cogito, Gemini, and more.
 
@@ -148,37 +151,25 @@ Displays:
 
 ### Discovery Flow
 
-On first startup (or when cache expires):
+At startup, the extension registers cached models immediately without waiting for the network. When online, live Ollama discovery starts in the background after a session starts when `models.json` is missing or its 1-hour TTL has expired:
 
 1. **Fetch model IDs** — `GET https://ollama.com/v1/models` returns all available model IDs
 2. **Fetch per-model details** — `POST https://ollama.com/api/show` for each model (parallel, 10s timeout each)
 3. **Extract metadata** — context length from `model_info.*.context_length`, capabilities from `capabilities` array
-4. **Fetch models.dev** — loaded during startup from the disk cache, or
-   fetched synchronously on first run. Cached for 7 days and used for fallback
-   metadata (`reasoning_options` and `limit.output` / `maxTokens`, since
-   `/api/show` has no output-token limit field). Expired cache is served
-   immediately at startup without starting a background fetch; a background
-   refresh starts when a session starts and is aborted when it shuts down.
-   Cached model IDs missing from models.dev trigger a background refresh when
-   the cache is at least 24 hours old, at most once per 24 hours.
-5. **Build thinking level map** — per-model `thinkingLevelMap` built from
-   `/api/show` `thinking` when present, else models.dev `reasoning_options`,
-   else the default `off`, `high`, `max`
+4. **Load models.dev metadata** — startup reads `~/.pi/agent/cache/ollama-cloud/models-dev.json` from disk only (fresh or stale, 7-day TTL) for `maxTokens` (`limit.output`), `reasoning_options` thinking-level fallback, and—for entries without `/api/show` data—`contextWindow`, `reasoning`, and `input`. A missing or stale models.dev cache never blocks startup and never starts a fetch in the extension factory. When online, a background models.dev refresh starts on session start when its cache is missing (at most once per 24 hours per pi process) or older than 7 days; a stale cache older than 7 days also starts a refresh when discovery loads models.dev data. When discovered model IDs are missing from the cache and the cache is at least 24 hours old, a background refresh starts at most once per 24 hours, including after background Ollama discovery finds new IDs. A fresh complete models.dev cache starts none, and offline starts no models.dev refresh. A background refresh is aborted when the session shuts down, and a successful one re-registers cached models when metadata changes.
+5. **Build thinking level map** — per-model `thinkingLevelMap` built from `/api/show` `thinking` when present, else models.dev `reasoning_options`, else the default `off`, `high`, `max`
 6. **Register provider** — all models registered with pi under the `ollama-cloud` provider, including per-model `thinkingLevelMap`
 7. **Write cache** — results cached to `~/.pi/agent/cache/ollama-cloud/models.json`
 
-When the cache is expired and `GET /v1/models` fails during a non-forced
-startup (network error, non-2xx status, or the 10-second timeout), the
-extension registers the models from the expired `models.json` instead of
-registering nothing. The cache file and its timestamp stay unchanged, so the
-next startup retries live discovery. Forced refreshes and startups with no
-cache file still report an error and register nothing.
+**Cache-first startup:** Online startup never waits for `ollama.com` or `models.dev`. When `models.json` exists (fresh or expired), its models register immediately using only on-disk models.dev data or name inference. With no `models.json`, the extension registers no `ollama-cloud` models until background discovery or a manual menu refresh succeeds when online. `pi --list-models` shows cached models immediately when credentials are configured and cached models exist, shows none on a first-run empty cache, and never starts background discovery. Non-interactive print, JSON, or RPC runs that resolve no model exit before `session_start`, so when online discovery or refresh starts in an interactive session, a non-interactive run with a resolvable model, or via a manual menu refresh. An already-open `/model` picker does not subscribe to late registration; reopen it, or close it and use `Ctrl+P` from the editor.
+
+**Session background refresh:** When online and `models.json` is missing or expired, `session_start` runs Ollama discovery in the background. A fresh `models.json` cache starts no Ollama discovery, and `PI_OFFLINE` starts neither Ollama nor models.dev background refresh. A fresh `models.json` can still trigger background models.dev metadata refresh when `models-dev.json` is missing (at most once per 24 hours per pi process), older than 7 days, or missing discovered IDs when the cache is at least 24 hours old (at most once per 24 hours). While the refresh runs, interactive footer status shows `Refreshing Ollama Cloud models...`; RPC mode emits extension UI status events and print/JSON modes are no-ops. On success, the status clears and, when the set of model IDs changed, a notification shows `Ollama Cloud: N models available` with type `info`. When the model IDs are unchanged, no notification appears. On a failed live request with cached models (including a stale-cache fallback), the status clears and a notification shows `Ollama Cloud: refresh failed; using cached models` with type `warning`. Without cached models (including a stale empty cache), a notification shows `Ollama Cloud: model discovery failed` with type `error`. The stale cache timestamp stays unchanged so the next session retries live discovery. Forced refreshes from `/ollama-cloud` never use stale fallback. On failure, the forced run reports an error and does not write `models.json` or register models for that run; an independent in-flight session models.dev refresh may still update `models-dev.json` and re-register cached models when metadata changes. A forced menu refresh aborts an active session background Ollama discovery, clearing the footer status synchronously. Pi's `pi update --models` command and `/model` background catalog refresh do not refresh extension-registered static model lists such as `ollama-cloud`; use `/ollama-cloud` to refresh models.
 
 ### Fallback Chain
 
 If `/api/show` fails for a model (network issue, rate limit, new model not yet indexed), metadata is resolved through:
 
-1. **https://models.dev/api.json** — provides the `ollama-cloud` section (cached separately for 7 days). Loaded during startup for fallback `reasoning_options` thinking-level metadata and `maxTokens` (`limit.output`), from the disk cache or a first-run fetch. Expired cache is served immediately and refreshed in the background after a session starts; that refresh is aborted if the session shuts down first.
+1. **https://models.dev/api.json** — provides the `ollama-cloud` section (cached separately for 7 days). Startup loads `maxTokens` (`limit.output`), `reasoning_options` thinking-level fallback, and—for entries without `/api/show` data—`contextWindow`, `reasoning`, and `input` from the disk cache only (fresh or stale). A missing cache is loaded empty without blocking startup or fetching synchronously; name inference and safe defaults cover values until a background refresh completes when online. When online, a background refresh starts on session start when the models.dev cache is missing (at most once per 24 hours per pi process) or older than 7 days; a stale cache older than 7 days also starts a refresh when discovery loads models.dev data. When discovered model IDs are missing from the cache and the cache is at least 24 hours old, a background refresh starts at most once per 24 hours, including after background Ollama discovery finds new IDs. A fresh complete cache starts none, and offline starts no refresh. It is aborted when the session shuts down and re-registers cached models when refreshed metadata changes.
 2. **Name-based inference** — pattern matching on model ID (e.g., `kimi-*` → 262K context, reasoning enabled)
 3. **Safe defaults** — 128K context, 32K max output, text-only, no reasoning
 
@@ -233,14 +224,9 @@ Each cache entry tracks its source: `ollama` (from `/api/show`), `modelsdev` (fr
 
 Read-only cache reads do not create the cache directory. A cache write creates it on demand.
 
-Stale models.dev cache is served immediately at startup without starting a
-background fetch. A background refresh starts when a pi session starts and is
-aborted when the session shuts down. A session that ends before the refresh
-finishes, such as a short print or JSON run, leaves the cache unchanged; only
-models.dev fallback metadata (`reasoning_options` and `maxTokens`) is affected.
-When discovered model IDs are missing from the models.dev data, a background
-refresh starts if the cache is at least 24 hours old, at most once per 24 hours.
-The cache itself expires after 7 days.
+Startup reads `models-dev.json` from disk only. A missing or stale models.dev cache never blocks startup and never starts a fetch in the extension factory. When online, a background refresh starts on session start when the cache is missing (at most once per 24 hours per pi process) or older than 7 days; a stale cache older than 7 days also starts a refresh when discovery loads models.dev data. When discovered model IDs are missing from the cache and the cache is at least 24 hours old, a background refresh starts at most once per 24 hours, including after background Ollama discovery finds new IDs; offline starts no refresh. It is aborted when the session shuts down; an aborted refresh leaves the disk and memory caches unchanged. A successful refresh attempts to update the disk cache and updates memory, then re-registers cached models when metadata changed, without writing `models.json` or showing a separate notification. A session that ends before the refresh finishes, such as a short print or JSON run, leaves the cache unchanged; models.dev provides `maxTokens` for every model, `reasoning_options` for thinking-level fallback, and `contextWindow`, `reasoning`, and `input` for entries without `/api/show` data. The cache itself expires after 7 days.
+
+Online startup reads `models.json` with its TTL ignored when the cache exists, so cached models register immediately even when expired. A missing `models.json` registers no `ollama-cloud` models until a session background Ollama discovery or a manual menu refresh succeeds when online. A successful session background Ollama discovery writes `models.json` and re-registers models; a failed non-forced `GET /v1/models` request with an expired `models.json` falls back to stale models without rewriting the timestamp; with cached models it shows the warning notification, and without cached models (including an empty stale cache) it shows the error notification. Forced menu refreshes never use stale fallback; on failure they report an error and do not write `models.json` or register models for that run, while an independent in-flight session models.dev refresh may still update `models-dev.json` and re-register cached models when metadata changes.
 
 ### Refresh Sources
 
@@ -287,15 +273,15 @@ when both are set.
    requests send no Authorization header.
 5. Check pi's logs for error messages
 
-If `/v1/models` returns `401` or `403` and an expired `models.json` exists,
-startup serves the previous catalog from that cache instead of registering
-no models. Refresh the models after fixing the API key to update the cache.
+If `/v1/models` fails and an expired `models.json` with cached models exists, the session background refresh keeps the previous catalog and shows `Ollama Cloud: refresh failed; using cached models` (type `warning`). Fix connectivity or API availability and run **Refresh Models** to update the cache. With no cached models (including an empty stale cache), a session background failure shows `Ollama Cloud: model discovery failed` (type `error`); start an online interactive pi session and wait for background discovery, or use **Refresh Models** after connectivity returns. `pi --list-models` shows cached models only when credentials are configured and cached models exist, and never starts background discovery.
 
 ### Cache not working
 
 1. Check cache directory exists: `ls -la ~/.pi/agent/cache/ollama-cloud/`
 2. Delete cache to force fresh fetch: `rm -rf ~/.pi/agent/cache/ollama-cloud/`
 3. Restart pi
+
+On restart with a deleted cache, startup registers no `ollama-cloud` models; when online, an interactive session starts background discovery on `session_start`, or use **Refresh Models**. Non-interactive print, JSON, or RPC runs that resolve no model exit before discovery starts.
 
 ### Models show incorrect context window
 

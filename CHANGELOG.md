@@ -14,6 +14,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   refresh cancellation and concurrency guard, `--agent-dir` precedence over
   `PI_CODING_AGENT_DIR`, `ollama launch pi` web tools comparison, provider
   display label, and `offline.ts` in Project structure.
+- Startup is now non-blocking: cached models register immediately from disk, and
+  when online, missing or expired `models.json` caches refresh in an Ollama
+  background discovery on `session_start`. Fresh caches start no Ollama
+  discovery, and `PI_OFFLINE` starts no Ollama or models.dev refresh. With no
+  cache, startup registers no models until background discovery or a manual menu
+  refresh succeeds when online. While the refresh runs, interactive footer
+  status shows `Refreshing Ollama Cloud models...`; outcome notifications use
+  exact types: `Ollama Cloud: N models available` (type `info`, only when the
+  set of model IDs changed), `Ollama Cloud: refresh failed; using cached models`
+  (type `warning`, stale fallback or error with cached models), and
+  `Ollama Cloud: model discovery failed` (type `error`, failure without cached
+  models, including an empty stale cache). Background models.dev refresh can
+  also run when its cache is missing (on session start, at most once per
+  24 hours per pi process), older than 7 days, or missing discovered model IDs
+  when the cache is at least 24 hours old (at most once per 24 hours, including
+  after background discovery finds new IDs).
+- A successful background models.dev refresh now re-registers cached models
+  when metadata changes, without writing `models.json` and without a separate
+  notification.
 
 ### Fixed
 - `package.json` `repository.url` now uses the normalized `git+https` VCS URL, removing the npm publish normalization warning.
@@ -25,15 +44,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   activation and now cancel their menu run on Escape, menu disposal, or session
   shutdown with the working message cleared immediately, without overwriting
   `models.json` or re-registering models from the cancelled run.
-- Online startup with an expired cache now registers models from the cached
-  `models.json` when the model list request fails (network error, non-2xx
-  status, or timeout), without rewriting the cache file. Forced refreshes and
-  startups with no cache file still report an error and register nothing.
+- Session background discovery on an expired `models.json` cache with cached
+  models keeps the stale models registered and shows
+  `Ollama Cloud: refresh failed; using cached models` (type `warning`) when a
+  live `GET /v1/models` request fails (network error, non-2xx status, or
+  timeout), without rewriting the cache timestamp. Failed background discovery
+  without cached models shows `Ollama Cloud: model discovery failed` (type
+  `error`) and registers nothing. Forced refreshes that fail report an error
+  and leave existing models and caches unchanged by that run; an independent
+  in-flight session models.dev refresh may still update `models-dev.json` and
+  re-register cached metadata. Non-interactive print, JSON, or RPC runs that
+  resolve no model exit before `session_start`.
 - Provider display name is now `Ollama Cloud` in UI lists such as `/login` and
   `/logout`; the provider ID and auth key remain `ollama-cloud`.
 - Read-only cache reads no longer create the cache directory.
 - Model discovery accepts a cancellation signal and never writes the cache or
   registers degraded models when cancelled.
+- Startup with a fresh `models.json` cache no longer blocks up to 15s on a
+  synchronous models.dev fetch when `models-dev.json` is missing; the factory
+  reads the models.dev cache from disk only and refreshes it in the background
+  when online after a session starts. The 15s timeout still applies to
+  background and forced models.dev fetches but no longer blocks startup.
 
 ## [0.8.0] - 2026-12-28
 
