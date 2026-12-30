@@ -10,10 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - MIT LICENSE file added at the repository root.
 
 ### Changed
-- 
+- README updated for `/ollama-cloud` Escape, `Cache Info` freshness,
+  refresh cancellation and concurrency guard, `--agent-dir` precedence over
+  `PI_CODING_AGENT_DIR`, `ollama launch pi` web tools comparison, provider
+  display label, and `offline.ts` in Project structure.
 
 ### Fixed
 - `package.json` `repository.url` now uses the normalized `git+https` VCS URL, removing the npm publish normalization warning.
+- Closing the `/ollama-cloud` Status or Refresh Models submenu with Escape now
+  returns the selection cursor to the item that opened it instead of resetting
+  to the top of the menu, and the `Cache Info` row now refreshes after a
+  completed menu refresh.
+- Menu refreshes no longer run concurrent duplicate fetches on repeated
+  activation and now cancel their menu run on Escape, menu disposal, or session
+  shutdown with the working message cleared immediately, without overwriting
+  `models.json` or re-registering models from the cancelled run.
 - Online startup with an expired cache now registers models from the cached
   `models.json` when the model list request fails (network error, non-2xx
   status, or timeout), without rewriting the cache file. Forced refreshes and

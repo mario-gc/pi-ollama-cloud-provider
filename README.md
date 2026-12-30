@@ -53,8 +53,8 @@ export OLLAMA_CLOUD_API_KEY="your-key"
 **Option B (recommended):** Run `/login ollama-cloud` in pi and enter your API
 key when prompted. Pi stores the credential in the agent directory's
 `auth.json` (default `~/.pi/agent/auth.json`). Run `/logout` (select
-`ollama-cloud`) or `pi auth logout ollama-cloud` to remove the stored
-credential. A stored credential takes precedence over `OLLAMA_CLOUD_API_KEY`.
+`Ollama Cloud` in the list) or `pi auth logout ollama-cloud` to remove the
+stored credential. A stored credential takes precedence over `OLLAMA_CLOUD_API_KEY`.
 
 Alternatively, add the entry to `~/.pi/agent/auth.json`, merging it with any
 existing entries instead of overwriting the file:
@@ -94,16 +94,44 @@ Opens an interactive TUI menu with the following options:
 
 In fullscreen mode, the menu supports mouse wheel scrolling and clicking rows to
 select or open submenus (terminals with SGR mouse reporting; click without
-dragging). Keyboard navigation and Escape work in every mode.
+dragging). Keyboard navigation works in every mode.
+
+Escape follows pi's native `SettingsList` behavior:
+
+- On the main menu, Escape closes `/ollama-cloud`.
+- Inside Status or Refresh Models, Escape returns to the main menu and puts the
+  selection back on the item that opened the submenu.
+- During an in-flight menu refresh, Escape cancels that menu refresh run
+  immediately (working message clears right away) and returns to the main menu
+  without showing an error notification. Pressing Escape again after the
+  submenu has already closed closes `/ollama-cloud` (normal two-level Escape
+  behavior).
 
 #### Refresh Models Submenu
 
 | Option | Description |
 |--------|-------------|
-| **From Ollama API** | Fetches `/api/show` for all models, falls back to models.dev if needed (default) |
+| **From Ollama API** | Fetches `/v1/models` and `/api/show` for all models, falls back to models.dev if needed (default) |
 | **From models.dev** | Forces a live models.dev fetch, bypasses `/api/show`, and uses models.dev metadata directly for all models |
 
 After refresh, the menu shows the source breakdown: e.g., `Registered 39 models (28 ollama, 10 modelsdev, 1 inference)`.
+
+Only one menu refresh runs at a time. Selecting a refresh option again (by key
+or click) while a menu refresh is still active (not cancelled) shows
+`Refresh already in progress` and leaves the submenu open. If a refresh fails
+(including `/v1/models` failing for **From Ollama API**), it shows an error
+notification and leaves existing model registration and caches unchanged by
+that run; an independent background models.dev refresh may still update
+`models-dev.json` and re-register cached models when metadata changes.
+Cancelling via Escape or menu disposal never lets that cancelled run write
+`models.json` or re-register models. The shared models.dev metadata fetch
+itself may finish in the background after cancellation and update
+`models-dev.json` (the 7-day metadata cache); when started as a background
+refresh, a successful one can also re-register cached models when metadata
+changes, without a separate notification. Cancelling via session shutdown
+additionally aborts the shared models.dev refresh and unsubscribes its
+listener, so no cache update or re-registration follows. The main menu
+`Cache Info` row updates after each completed menu refresh.
 
 #### Status Submenu
 
@@ -218,7 +246,7 @@ The cache itself expires after 7 days.
 
 The `/ollama-cloud` menu lets you choose the refresh source:
 
-- **From Ollama API** — hits `/api/show` for all models, uses fallback chain for failures. Most accurate but slowest.
+- **From Ollama API** — hits `/v1/models` and `/api/show` for all models, uses fallback chain for per-model `/api/show` failures. On `/v1/models` failure it shows an error and leaves existing models and caches unchanged by that run; an independent background models.dev refresh may update `models-dev.json` and re-register cached models when metadata changes. Most accurate but slowest.
 - **From models.dev** — forces a live models.dev fetch with a 15-second timeout, bypassing `/api/show`. On success it updates both caches and re-registers models. On failure it shows an error and leaves existing cache and registration unchanged.
 
 ## Configuration
@@ -228,7 +256,7 @@ The `/ollama-cloud` menu lets you choose the refresh source:
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `OLLAMA_CLOUD_API_KEY` | Ollama Cloud API key | *(required unless a credential is stored in auth.json or --api-key is used)* |
-| `PI_CODING_AGENT_DIR` | Custom pi agent directory | `~/.pi/agent` |
+| `PI_CODING_AGENT_DIR` | Custom pi agent directory (overridden by `--agent-dir`) | `~/.pi/agent` |
 | `PI_OFFLINE` | Offline mode when set to `1`, `true`, or `yes` (case-insensitive): no network calls, cached data only | *(unset)* |
 
 ### API Key Resolution
@@ -291,7 +319,8 @@ Some Ollama Cloud models may reject the `developer` message role. The extension 
 | **Cloud models** | Proxied through local server | Connected directly |
 | **Local Ollama required?** | Yes | No |
 | **Authentication** | Handled by local server | Ollama Cloud API key |
-| **Model discovery** | `ollama launch pi` or `--model qwen3.5:cloud` | Dynamic — fetches all available cloud models |
+| **Model discovery** | `ollama launch pi` or `--model deepseek-v4.1-flash:cloud` | Dynamic — fetches all available cloud models |
+| **Web tools** | `@ollama/pi-web-search` managed automatically when launched via `ollama launch pi` | Not included (manual install: `pi install npm:@ollama/pi-web-search`) |
 | **Use when** | You're running Ollama locally and want the default experience | You want direct cloud access without a local server |
 
 **You can use both at the same time.** The providers live under different names, so you can switch between them with `/model`, `Ctrl+P`, or `Ctrl+L` (open model selector).
@@ -335,6 +364,7 @@ CI runs type checking, unit tests, and package validation on every push to
 │       ├── discovery.ts    # API fetch, model assembly, provider registration
 │       ├── cache.ts        # Persistent cache with TTL and source tracking
 │       ├── fallback.ts     # models.dev fetch, name inference
+│       ├── offline.ts      # Shared PI_OFFLINE truthy check (1, true, yes case-insensitive)
 │       ├── thinking-levels.ts  # Per-model thinking level map builder
 │       └── menu.ts         # Interactive TUI menu with SettingsList
 ├── tests/                  # Unit tests (node --test, zero network)
